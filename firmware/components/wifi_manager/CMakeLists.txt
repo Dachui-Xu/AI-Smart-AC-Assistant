@@ -1,0 +1,6 @@
+idf_component_register(
+    SRCS "wifi_manager.c"
+    INCLUDE_DIRS "include"
+    REQUIRES esp_event config_store
+    PRIV_REQUIRES esp_wifi esp_netif esp_timer state_manager freertos
+)

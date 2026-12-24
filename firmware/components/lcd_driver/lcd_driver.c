@@ -1,0 +1,137 @@
+#include "lcd_driver.h"
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "driver/ledc.h"
+#include "driver/spi_master.h"
+#include "esp_check.h"
+#include "esp_lcd_panel_vendor.h"
+#include "esp_log.h"
+#include "sdkconfig.h"
+
+#include "board_config.h"
+
+static const char *TAG = "lcd_driver";
+
+#define LCD_BL_LEDC_MODE        LEDC_LOW_SPEED_MODE
+#define LCD_BL_LEDC_TIMER       LEDC_TIMER_0
+#define LCD_BL_LEDC_CHANNEL     LEDC_CHANNEL_0
+#define LCD_BL_LEDC_FREQ_HZ     5000U
+#define LCD_BL_LEDC_RES         LEDC_TIMER_8_BIT
+#define LCD_BL_MAX_DUTY         255U
+
+#define LCD_DMA_LINES           40U
+
+static esp_lcd_panel_io_handle_t s_io_handle = NULL;
+static esp_lcd_panel_handle_t s_panel_handle = NULL;
+static uint8_t s_bl_percent = 0;
+
+static esp_err_t backlight_init(void)
+{
+    ledc_timer_config_t timer_cfg = {
+        .speed_mode = LCD_BL_LEDC_MODE,
+        .duty_resolution = LCD_BL_LEDC_RES,
+        .timer_num = LCD_BL_LEDC_TIMER,
+        .freq_hz = LCD_BL_LEDC_FREQ_HZ,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    ESP_RETURN_ON_ERROR(ledc_timer_config(&timer_cfg), TAG, "ledc_timer_config failed");
+
+    /* Backlight starts at 0% to hide power-on GRAM noise until initial UI frame renders. */
+    ledc_channel_config_t ch_cfg = {
+        .gpio_num = BOARD_LCD_PIN_BL,
+        .speed_mode = LCD_BL_LEDC_MODE,
+        .channel = LCD_BL_LEDC_CHANNEL,
+        .timer_sel = LCD_BL_LEDC_TIMER,
+        .duty = 0,
+        .hpoint = 0,
+    };
+    ESP_RETURN_ON_ERROR(ledc_channel_config(&ch_cfg), TAG, "ledc_channel_config failed");
+    s_bl_percent = 0;
+    return ESP_OK;
+}
+
+esp_err_t lcd_driver_init(esp_lcd_panel_io_handle_t *out_io,
+                          esp_lcd_panel_handle_t *out_panel)
+{
+    if (out_io == NULL || out_panel == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_panel_handle != NULL) {
+        *out_io = s_io_handle;
+        *out_panel = s_panel_handle;
+        return ESP_OK;
+    }
+
+    ESP_RETURN_ON_ERROR(backlight_init(), TAG, "backlight_init failed");
+
+    spi_bus_config_t bus_cfg = {
+        .sclk_io_num = BOARD_LCD_PIN_SCLK,
+        .mosi_io_num = BOARD_LCD_PIN_MOSI,
+        .miso_io_num = -1,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = (int)(BOARD_LCD_H_RES * LCD_DMA_LINES * sizeof(uint16_t)),
+    };
+    ESP_RETURN_ON_ERROR(spi_bus_initialize(BOARD_LCD_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO),
+                        TAG, "spi_bus_initialize failed");
+
+    esp_lcd_panel_io_spi_config_t io_cfg = {
+        .dc_gpio_num = BOARD_LCD_PIN_DC,
+        .cs_gpio_num = BOARD_LCD_PIN_CS,
+        .pclk_hz = BOARD_LCD_PIXEL_CLK_HZ,
+        .lcd_cmd_bits = 8,
+        .lcd_param_bits = 8,
+        .spi_mode = 0,
+        .trans_queue_depth = 10,
+    };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)BOARD_LCD_SPI_HOST,
+                                                 &io_cfg, &s_io_handle),
+                        TAG, "esp_lcd_new_panel_io_spi failed");
+
+    esp_lcd_panel_dev_config_t panel_cfg = {
+        .reset_gpio_num = BOARD_LCD_PIN_RST,
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
+        .bits_per_pixel = 16,
+    };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_st7789(s_io_handle, &panel_cfg, &s_panel_handle),
+                        TAG, "esp_lcd_new_panel_st7789 failed");
+
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel_handle), TAG, "panel reset failed");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel_handle), TAG, "panel init failed");
+
+    /* LBS147TC-IF15 is a normally-black IPS panel; color inversion (0x21) is required. */
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_invert_color(s_panel_handle, true),
+                        TAG, "panel invert_color failed");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(s_panel_handle, BOARD_LCD_GAP_X, BOARD_LCD_GAP_Y),
+                        TAG, "panel set_gap failed");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel_handle, true),
+                        TAG, "panel disp_on_off failed");
+
+    *out_io = s_io_handle;
+    *out_panel = s_panel_handle;
+    ESP_LOGI(TAG, "ST7789V3 initialized (%dx%d landscape, gap=(%d,%d), PCLK=%u MHz)",
+             BOARD_LCD_H_RES, BOARD_LCD_V_RES, BOARD_LCD_GAP_X, BOARD_LCD_GAP_Y,
+             (unsigned)(BOARD_LCD_PIXEL_CLK_HZ / 1000000U));
+    return ESP_OK;
+}
+
+esp_err_t lcd_driver_set_backlight(uint8_t percent)
+{
+    if (percent > 100U) {
+        percent = 100U;
+    }
+    uint32_t duty = ((uint32_t)percent * LCD_BL_MAX_DUTY) / 100U;
+    ESP_RETURN_ON_ERROR(ledc_set_duty(LCD_BL_LEDC_MODE, LCD_BL_LEDC_CHANNEL, duty),
+                        TAG, "ledc_set_duty failed");
+    ESP_RETURN_ON_ERROR(ledc_update_duty(LCD_BL_LEDC_MODE, LCD_BL_LEDC_CHANNEL),
+                        TAG, "ledc_update_duty failed");
+    s_bl_percent = percent;
+    return ESP_OK;
+}
+
+uint8_t lcd_driver_get_backlight(void)
+{
+    return s_bl_percent;
+}

@@ -1,0 +1,102 @@
+#include <stdio.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "esp_err.h"
+#include "esp_log.h"
+
+#include "ac_manager.h"
+#include "cli_console.h"
+#include "config_store.h"
+#include "ir_driver.h"
+#include "mqtt_service.h"
+#include "state_manager.h"
+#include "ui_manager.h"
+#include "wifi_manager.h"
+
+static const char *TAG = "app_main";
+
+static void on_state_changed(const system_state_snapshot_t *snapshot, void *ctx)
+{
+    (void)ctx;
+    ui_manager_request_refresh(snapshot);
+}
+
+static esp_err_t on_mqtt_command(const ac_command_t *cmd, void *ctx)
+{
+    (void)ctx;
+    return ac_manager_submit_command(cmd);
+}
+
+static void on_wifi_ip_changed(bool connected, void *ctx)
+{
+    (void)ctx;
+    mqtt_service_on_network_state(connected);
+}
+
+void app_main(void)
+{
+    ESP_LOGI(TAG, "=== AI Smart AC Assistant (Phase 1) Booting ===");
+
+    /* 1. Persistent configuration storage (unrecoverable if NVS fails). */
+    ESP_ERROR_CHECK(config_store_init());
+
+    ac_persisted_config_t persisted_ac;
+    ESP_ERROR_CHECK(config_store_load_ac(&persisted_ac));
+
+    /* 2. Thread-safe global state repository. */
+    ESP_ERROR_CHECK(state_manager_init(&persisted_ac.target_state, persisted_ac.protocol_name));
+
+    /* 3. LCD + LVGL 9 dashboard (degrade gracefully if display fails). */
+    esp_err_t err = ui_manager_init();
+    if (err == ESP_OK) {
+        state_manager_register_listener(on_state_changed, NULL);
+    } else {
+        ESP_LOGE(TAG, "UI init failed (%s); continuing headless", esp_err_to_name(err));
+    }
+
+    /* 4. Infrared TX/RX hardware drivers (RMT). */
+    err = ir_tx_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "IR TX init failed: %s", esp_err_to_name(err));
+    }
+
+    err = ir_rx_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "IR RX init failed (%s); learning mode unavailable", esp_err_to_name(err));
+    }
+
+    /* 5. MQTT client & AC controller worker task. */
+    err = mqtt_service_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "MQTT service init failed: %s", esp_err_to_name(err));
+    }
+
+    err = ac_manager_init(persisted_ac.protocol_name);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "AC manager init failed: %s", esp_err_to_name(err));
+    } else {
+        mqtt_service_register_cmd_callback(on_mqtt_command, NULL);
+    }
+
+    /* 6. Wi-Fi station manager & SNTP. */
+    err = wifi_manager_init();
+    if (err == ESP_OK) {
+        wifi_manager_register_ip_callback(on_wifi_ip_changed, NULL);
+        err = wifi_manager_start();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Wi-Fi start returned %s", esp_err_to_name(err));
+        }
+    } else {
+        ESP_LOGE(TAG, "Wi-Fi manager init failed: %s", esp_err_to_name(err));
+    }
+
+    /* 7. Interactive USB Serial/JTAG console for provisioning and bench diagnostics. */
+    err = cli_console_start();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "CLI console start failed: %s", esp_err_to_name(err));
+    }
+
+    ESP_LOGI(TAG, "System initialization complete");
+}

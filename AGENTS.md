@@ -73,7 +73,7 @@
   
   - MCU: ESP32-S3
   - Architecture: Xtensa LX7
-  - Framework: ESP-IDF v6.0.2
+  - Framework: ESP-IDF v6.1.1
   - RTOS: FreeRTOS provided by ESP-IDF
   - Language: C99 unless existing project configuration requires otherwise
   
@@ -711,6 +711,8 @@
   # Build and Verification
   
   When build verification is requested or practical, use the project's existing ESP-IDF environment.
+  
+  The local development environment has ESP-IDF v6.1.1 installed with the optional `mcp` feature (ESP-IDF Tools MCP Server, e.g., `eim run "idf.py mcp-server"`). When ESP-IDF MCP tools are available in the active session, prefer calling them directly to inspect environment status, reconfigure, build, flash, and monitor the `firmware/` project.
   
   Typical commands:
   

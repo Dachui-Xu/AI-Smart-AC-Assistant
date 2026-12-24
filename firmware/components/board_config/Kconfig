@@ -1,0 +1,101 @@
+menu "AI Smart AC Assistant Configuration"
+
+    menu "Infrared Hardware"
+        config AC_IR_TX_GPIO
+            int "IR transmitter GPIO number"
+            range 2 48
+            default 4
+            help
+                GPIO connected to external IR LED driver circuit (recommended header U2 GPIO4).
+                Avoid strapping pins (GPIO0, GPIO3, GPIO45, GPIO46) and onboard peripheral pins.
+
+        config AC_IR_TX_ACTIVE_HIGH
+            bool "IR transmitter driver is active-high"
+            default y
+            help
+                Enable if a logic HIGH drives the external IR LED transistor/MOSFET on.
+
+        config AC_IR_RX_GPIO
+            int "IR receiver GPIO number"
+            range 2 48
+            default 5
+            help
+                GPIO connected to external 38 kHz demodulated IR receiver (e.g., VS1838B/TSOP4838).
+
+        config AC_IR_RX_ACTIVE_LOW
+            bool "IR receiver output is active-low"
+            default y
+            help
+                Standard 38 kHz IR receiver modules idle HIGH and pull LOW on carrier bursts.
+    endmenu
+
+    menu "AC Protocol Defaults"
+        choice AC_GREE_DEFAULT_MODEL
+            prompt "Default Gree remote model variant"
+            default AC_GREE_MODEL_YAW1F
+            help
+                Select the default Gree IR protocol variant (can also be switched at runtime via CLI).
+
+            config AC_GREE_MODEL_YAW1F
+                bool "YAW1F / YAN1F (Standard Gree 8-byte, ModelA=1)"
+
+            config AC_GREE_MODEL_YBOFB
+                bool "YBOFB (Alternative Gree 8-byte, ModelA=0)"
+        endchoice
+    endmenu
+
+    menu "Display Settings"
+        choice AC_LCD_ORIENTATION
+            prompt "LCD landscape rotation"
+            default AC_LCD_ROTATION_90
+            help
+                Choose 90 or 270 degree landscape orientation to match mounting direction.
+
+            config AC_LCD_ROTATION_90
+                bool "Landscape 90 deg (320x172)"
+
+            config AC_LCD_ROTATION_270
+                bool "Landscape 270 deg (320x172 flipped)"
+        endchoice
+
+        config AC_LCD_DEFAULT_BRIGHTNESS
+            int "Default LCD backlight brightness (%)"
+            range 10 100
+            default 80
+    endmenu
+
+    menu "Network & MQTT Defaults (Local Dev Fallback Only)"
+        config AC_DEV_WIFI_SSID
+            string "Development fallback Wi-Fi SSID (leave empty in git)"
+            default ""
+            help
+                Optional fallback SSID used only when NVS Wi-Fi credentials are empty.
+                Never commit real credentials to version control.
+
+        config AC_DEV_WIFI_PASSWORD
+            string "Development fallback Wi-Fi password (leave empty in git)"
+            default ""
+
+        config AC_DEV_MQTT_URI
+            string "Development fallback MQTT broker URI (e.g., mqtt://192.168.1.10:1883)"
+            default ""
+
+        config AC_MQTT_TOPIC_PREFIX
+            string "MQTT topic prefix"
+            default "home/ac"
+
+        config AC_SNTP_PRIMARY_SERVER
+            string "Primary SNTP server"
+            default "ntp.aliyun.com"
+
+        config AC_SNTP_SECONDARY_SERVER
+            string "Secondary SNTP server"
+            default "pool.ntp.org"
+
+        config AC_TELEMETRY_INTERVAL_SEC
+            int "Telemetry heartbeat interval (seconds, 0 to disable)"
+            range 0 3600
+            default 60
+    endmenu
+
+endmenu

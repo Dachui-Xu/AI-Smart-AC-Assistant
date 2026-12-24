@@ -1,0 +1,6 @@
+dependencies:
+  espressif/esp_lvgl_port:
+    version: "^2.9.0"
+  lvgl/lvgl:
+    version: "^9.2.0"
+    public: true
