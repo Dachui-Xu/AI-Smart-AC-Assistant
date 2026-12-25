@@ -62,6 +62,33 @@ menu "AI Smart AC Assistant Configuration"
             int "Default LCD backlight brightness (%)"
             range 10 100
             default 80
+
+        config AC_LCD_SLEEP_TIMEOUT_SEC
+            int "LCD auto sleep timeout (seconds, 0 to keep always on)"
+            range 0 3600
+            default 30
+            help
+                Turn off the LCD backlight after this many seconds with no BOOT button
+                activity or MQTT control commands.
+    endmenu
+
+    menu "Battery & Status LED"
+        config AC_BAT_SAMPLE_INTERVAL_SEC
+            int "Battery voltage sample interval (seconds)"
+            range 1 300
+            default 5
+            help
+                Periodic ADC sampling interval for onboard battery divider on GPIO1.
+
+        config AC_LOW_BATTERY_MV
+            int "Low-battery warning threshold (millivolts)"
+            range 3400 3900
+            default 3700
+            help
+                Flash the onboard WS2812B LED red when a connected battery falls to
+                or below this voltage (after debounce confirmation). Default 3700 mV
+                accounts for ME6217C33M5G LDO dropout plus Wi-Fi TX peak sag above 3.3 V.
+                Clears with 100 mV hysteresis (default 3800 mV).
     endmenu
 
     menu "Network & MQTT Defaults (Local Dev Fallback Only)"

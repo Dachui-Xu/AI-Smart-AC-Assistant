@@ -30,9 +30,11 @@
 
 #include "board_config.h"
 #include "config_store.h"
+#include "device_hw.h"
 #include "ir_driver.h"
 #include "mqtt_service.h"
 #include "state_manager.h"
+#include "ui_manager.h"
 
 static const char *TAG = "ac_manager";
 
@@ -41,6 +43,10 @@ static const char *TAG = "ac_manager";
 #define AC_CTRL_TASK_PRIO       6       /* Higher than UI (4) and CLI (3) for responsive IR TX */
 #define AC_CTRL_WDT_POLL_MS     2000    /* Queue receive timeout to reset Task Watchdog (< 10 s WDT) */
 #define BTN_POLL_PERIOD_MS      50      /* Software debounce sampling interval for GPIO0 */
+#define BTN_LONG_PRESS_TICKS    12      /* 600 ms hold triggers item adjustment */
+#define BTN_LONG_REPEAT_TICKS   8       /* Repeat every 400 ms while holding TEMP */
+#define BTN_DOUBLE_CLICK_TICKS  7       /* 350 ms window after release to detect double-click */
+#define BTN_FOCUS_TIMEOUT_TICKS 100     /* 5 s inactivity auto-exits menu focus */
 
 typedef enum {
     WORK_TYPE_AC_CMD = 0,
@@ -66,40 +72,195 @@ static const ac_protocol_adapter_t *s_adapter = NULL;
 static ac_cmd_dedup_cache_t s_dedup;
 static ir_pulse_t s_tx_pulse_buf[AC_IR_MAX_PULSES];
 
-/* Debounce state for onboard BOOT button (GPIO0, active LOW, accessed only in esp_timer task). */
+/* Single-button FSM state for BOOT key (GPIO0, active LOW; accessed only in esp_timer task). */
 static bool s_btn_pressed = false;
+static bool s_btn_wake_swallow = false;
+static bool s_btn_long_handled = false;
 static uint8_t s_btn_hold_ticks = 0;
+static uint8_t s_btn_repeat_ticks = 0;
+static bool s_btn_wait_double = false;
+static uint8_t s_btn_double_ticks = 0;
+static ac_focus_item_t s_btn_focus = AC_FOCUS_NONE;
+static uint16_t s_btn_idle_ticks = 0;
 
-/* 50 ms periodic timer callback: detects a clean short press (50 ms..2 s) on BOOT key. */
+static void btn_step_focus(int direction)
+{
+    int total = (int)AC_FOCUS_COUNT - 1; /* Cycle POWER..PROTO (indices 1..AC_FOCUS_COUNT-1) */
+    if (s_btn_focus == AC_FOCUS_NONE) {
+        s_btn_focus = (direction > 0) ? AC_FOCUS_POWER : (ac_focus_item_t)(AC_FOCUS_COUNT - 1);
+    } else {
+        int idx = (int)s_btn_focus - 1;
+        idx = (idx + direction + total) % total;
+        s_btn_focus = (ac_focus_item_t)(idx + 1);
+    }
+    s_btn_idle_ticks = 0;
+    ui_manager_notify_activity();
+    state_manager_set_focus(s_btn_focus);
+}
+
+static void btn_apply_focus_action(void)
+{
+    if (s_btn_focus == AC_FOCUS_NONE) {
+        s_btn_focus = AC_FOCUS_POWER;
+        state_manager_set_focus(s_btn_focus);
+    }
+    s_btn_idle_ticks = 0;
+    ui_manager_notify_activity();
+
+    system_state_snapshot_t snap;
+    state_manager_get_snapshot(&snap);
+
+    if (s_btn_focus == AC_FOCUS_PROTO) {
+        const ac_protocol_adapter_t *list[8];
+        size_t count = ac_protocol_list(list, 8);
+        if (count == 0) {
+            return;
+        }
+        size_t next_idx = 0;
+        for (size_t i = 0; i < count; i++) {
+            if (strcmp(list[i]->name, snap.protocol_name) == 0) {
+                next_idx = (i + 1U) % count;
+                break;
+            }
+        }
+        ac_manager_set_protocol(list[next_idx]->name);
+        return;
+    }
+
+    ac_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.source = AC_CMD_SOURCE_BUTTON;
+    snprintf(cmd.command_id, sizeof(cmd.command_id), "btn_%lld",
+             (long long)(esp_timer_get_time() / 1000LL));
+
+    switch (s_btn_focus) {
+        case AC_FOCUS_POWER:
+            cmd.field_mask = AC_FIELD_TOGGLE_PWR;
+            break;
+
+        case AC_FOCUS_TEMP: {
+            const ac_protocol_adapter_t *ad = ac_protocol_find(snap.protocol_name);
+            uint8_t min_t = (ad != NULL) ? ad->min_temp_c : 16U;
+            uint8_t max_t = (ad != NULL) ? ad->max_temp_c : 30U;
+            uint8_t next_t = (uint8_t)(snap.target_state.temperature_c + 1U);
+            if (next_t < min_t || next_t > max_t) {
+                next_t = min_t;
+            }
+            cmd.patch.temperature_c = next_t;
+            cmd.field_mask = AC_FIELD_TEMP;
+            break;
+        }
+
+        case AC_FOCUS_MODE:
+            cmd.patch.mode = (ac_mode_t)(((int)snap.target_state.mode + 1) % ((int)AC_MODE_HEAT + 1));
+            cmd.field_mask = AC_FIELD_MODE;
+            break;
+
+        case AC_FOCUS_FAN:
+            cmd.patch.fan_speed = (ac_fan_speed_t)(((int)snap.target_state.fan_speed + 1) % ((int)AC_FAN_HIGH + 1));
+            cmd.field_mask = AC_FIELD_FAN;
+            break;
+
+        case AC_FOCUS_SWING:
+            cmd.patch.swing_v = (ac_swing_v_t)(((int)snap.target_state.swing_v + 1) % ((int)AC_SWING_DOWN + 1));
+            cmd.field_mask = AC_FIELD_SWING_V;
+            break;
+
+        default:
+            return;
+    }
+
+    ac_manager_submit_command(&cmd);
+}
+
+/*
+ * 50 ms periodic timer callback driving the single-button menu FSM on GPIO0:
+ *   - If LCD is sleeping, first press only wakes the screen.
+ *   - Single-click: highlight next dashboard option
+ *   - Double-click: highlight previous dashboard option
+ *   - Long-press (>= 600 ms): adjust/apply current option immediately (repeats on TEMP)
+ *   - 5 s inactivity: clear highlight and return to normal dashboard view
+ */
 static void boot_btn_poll_cb(void *arg)
 {
     (void)arg;
     bool level_low = (gpio_get_level(BOARD_BOOT_BTN_GPIO) == 0);
+
     if (level_low) {
+        s_btn_idle_ticks = 0;
         if (!s_btn_pressed) {
             s_btn_pressed = true;
+            if (ui_manager_is_sleeping()) {
+                /* First press wakes the screen without triggering menu/IR action. */
+                s_btn_wake_swallow = true;
+                s_btn_wait_double = false;
+                s_btn_double_ticks = 0;
+                ui_manager_notify_activity();
+                return;
+            }
+            s_btn_wake_swallow = false;
+            s_btn_long_handled = false;
             s_btn_hold_ticks = 1;
-        } else if (s_btn_hold_ticks < 255) {
-            s_btn_hold_ticks++;
+            s_btn_repeat_ticks = 0;
+            ui_manager_notify_activity();
+        } else if (!s_btn_wake_swallow) {
+            if (s_btn_hold_ticks < 255) {
+                s_btn_hold_ticks++;
+            }
+            if (!s_btn_long_handled && s_btn_hold_ticks >= BTN_LONG_PRESS_TICKS) {
+                s_btn_long_handled = true;
+                s_btn_wait_double = false;
+                s_btn_double_ticks = 0;
+                btn_apply_focus_action();
+            } else if (s_btn_long_handled && s_btn_focus == AC_FOCUS_TEMP) {
+                s_btn_repeat_ticks++;
+                if (s_btn_repeat_ticks >= BTN_LONG_REPEAT_TICKS) {
+                    s_btn_repeat_ticks = 0;
+                    btn_apply_focus_action();
+                }
+            }
         }
-    } else {
-        if (s_btn_pressed && s_btn_hold_ticks >= 1 && s_btn_hold_ticks < 40) {
-            /* Short press (50 ms..2000 ms): local fallback power toggle. */
-            ac_command_t cmd;
-            memset(&cmd, 0, sizeof(cmd));
-            cmd.source = AC_CMD_SOURCE_BUTTON;
-            snprintf(cmd.command_id, sizeof(cmd.command_id), "btn_%lld",
-                     (long long)(esp_timer_get_time() / 1000LL));
-            cmd.field_mask = AC_FIELD_TOGGLE_PWR;
-            ac_manager_submit_command(&cmd);
+        return;
+    }
+
+    /* Button released */
+    if (s_btn_pressed) {
+        if (!s_btn_wake_swallow && !s_btn_long_handled && s_btn_hold_ticks >= 1) {
+            if (s_btn_wait_double) {
+                s_btn_wait_double = false;
+                s_btn_double_ticks = 0;
+                btn_step_focus(-1);
+            } else {
+                s_btn_wait_double = true;
+                s_btn_double_ticks = 0;
+            }
         }
         s_btn_pressed = false;
+        s_btn_wake_swallow = false;
         s_btn_hold_ticks = 0;
+        s_btn_long_handled = false;
+        s_btn_repeat_ticks = 0;
+    } else if (s_btn_wait_double) {
+        s_btn_double_ticks++;
+        if (s_btn_double_ticks >= BTN_DOUBLE_CLICK_TICKS) {
+            s_btn_wait_double = false;
+            s_btn_double_ticks = 0;
+            btn_step_focus(1);
+        }
+    } else if (s_btn_focus != AC_FOCUS_NONE) {
+        s_btn_idle_ticks++;
+        if (s_btn_idle_ticks >= BTN_FOCUS_TIMEOUT_TICKS) {
+            s_btn_focus = AC_FOCUS_NONE;
+            s_btn_idle_ticks = 0;
+            state_manager_set_focus(AC_FOCUS_NONE);
+        }
     }
 }
 
 static void handle_ac_command(const ac_command_t *cmd)
 {
+    ui_manager_notify_activity();
+
     system_state_snapshot_t snap;
     state_manager_get_snapshot(&snap);
 
@@ -137,6 +298,7 @@ static void handle_ac_command(const ac_command_t *cmd)
         return;
     }
 
+    device_hw_blink_ir_tx();
     err = ir_tx_send_pulses(s_tx_pulse_buf, pulse_count,
                             s_adapter->carrier_hz, s_adapter->duty_cycle);
     if (err != ESP_OK) {
@@ -212,6 +374,8 @@ static void handle_send_raw_slot(uint8_t slot)
         return;
     }
 
+    ui_manager_notify_activity();
+    device_hw_blink_ir_tx();
     err = ir_tx_send_pulses(s_tx_pulse_buf, count, 38000U, 0.33f);
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Replayed IR raw slot %u (%u pulses)", (unsigned)slot, (unsigned)count);

@@ -23,6 +23,7 @@
 #include "ac_manager.h"
 #include "cli_console.h"
 #include "config_store.h"
+#include "device_hw.h"
 #include "ir_driver.h"
 #include "mqtt_service.h"
 #include "state_manager.h"
@@ -52,6 +53,13 @@ static void on_wifi_ip_changed(bool connected, void *ctx)
     mqtt_service_on_network_state(connected);
 }
 
+/* Bridge: battery ADC monitor updates -> state repository (and LVGL dashboard). */
+static void on_battery_updated(uint32_t voltage_mv, bool low_battery, void *ctx)
+{
+    (void)ctx;
+    state_manager_set_battery(voltage_mv, low_battery);
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "=== AI Smart AC Assistant (Phase 1) Booting ===");
@@ -71,6 +79,14 @@ void app_main(void)
         state_manager_register_listener(on_state_changed, NULL);
     } else {
         ESP_LOGE(TAG, "UI init failed (%s); continuing headless", esp_err_to_name(err));
+    }
+
+    /* 3b. Onboard battery ADC (GPIO1) and WS2812B status LED (GPIO38). */
+    err = device_hw_init();
+    if (err == ESP_OK) {
+        device_hw_register_battery_cb(on_battery_updated, NULL);
+    } else {
+        ESP_LOGW(TAG, "Device HW (battery/LED) init failed: %s", esp_err_to_name(err));
     }
 
     /* 4. Infrared TX/RX hardware drivers (RMT). */

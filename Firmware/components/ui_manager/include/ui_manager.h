@@ -1,6 +1,7 @@
 #ifndef UI_MANAGER_H
 #define UI_MANAGER_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -48,6 +49,12 @@ void ui_manager_set_mode(ui_mode_t mode);
 
 /** Set and remember backlight brightness percentage (0..100). */
 esp_err_t ui_manager_set_brightness(uint8_t percent);
+
+/** Reset the LCD auto-sleep inactivity timer and wake the screen if currently sleeping. */
+void ui_manager_notify_activity(void);
+
+/** Return true if the LCD is currently sleeping (UI_MODE_IDLE). */
+bool ui_manager_is_sleeping(void);
 
 #ifdef __cplusplus
 }

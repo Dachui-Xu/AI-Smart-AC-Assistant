@@ -25,6 +25,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
+#include "esp_timer.h"
 #include "lvgl.h"
 #include "sdkconfig.h"
 
@@ -45,6 +46,7 @@ static system_state_snapshot_t s_pending_snap;
 static ui_mode_t s_pending_mode = UI_MODE_DASHBOARD;
 static bool s_dirty = false;
 static uint8_t s_saved_brightness = CONFIG_AC_LCD_DEFAULT_BRIGHTNESS;
+static int64_t s_last_activity_us = 0;
 
 /* Dashboard widgets */
 static lv_obj_t *s_lbl_wifi = NULL;
@@ -52,6 +54,7 @@ static lv_obj_t *s_lbl_mqtt = NULL;
 static lv_obj_t *s_lbl_proto = NULL;
 static lv_obj_t *s_card_temp = NULL;
 static lv_obj_t *s_lbl_temp = NULL;
+static lv_obj_t *s_lbl_batt = NULL;
 static lv_obj_t *s_lbl_pwr_badge = NULL;
 static lv_obj_t *s_lbl_mode = NULL;
 static lv_obj_t *s_lbl_fan = NULL;
@@ -108,13 +111,30 @@ static void render_snapshot(const system_state_snapshot_t *snap, ui_mode_t mode,
         lv_obj_set_style_text_color(s_lbl_mqtt, lv_color_hex(0xEF4444), LV_PART_MAIN);
     }
 
-    /* Top bar: Protocol label */
-    lv_label_set_text(s_lbl_proto,
-                      (strncmp(snap->protocol_name, "gree", 4) == 0) ? "GREE" : snap->protocol_name);
+    /* Top bar: Protocol label (show variant suffix when focused or switched) */
+    const char *proto_label = snap->protocol_name;
+    if (strcmp(snap->protocol_name, "gree_yaw1f") == 0) {
+        proto_label = "YAW1F";
+    } else if (strcmp(snap->protocol_name, "gree_ybofb") == 0) {
+        proto_label = "YBOFB";
+    }
+    if (snap->focus_item == AC_FOCUS_PROTO) {
+        lv_label_set_text_fmt(s_lbl_proto, "[%s]", proto_label);
+        lv_obj_set_style_text_color(s_lbl_proto, lv_color_hex(0xFBBF24), LV_PART_MAIN);
+    } else {
+        lv_label_set_text(s_lbl_proto, proto_label);
+        lv_obj_set_style_text_color(s_lbl_proto, lv_color_hex(0x60A5FA), LV_PART_MAIN);
+    }
 
     /* Left temperature card */
     lv_color_t accent = mode_accent_color(&snap->target_state);
-    lv_obj_set_style_border_color(s_card_temp, accent, LV_PART_MAIN);
+    lv_color_t focus_color = lv_color_hex(0xFBBF24);
+    lv_obj_set_style_border_color(s_card_temp,
+                                  (snap->focus_item == AC_FOCUS_TEMP) ? focus_color : accent,
+                                  LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_card_temp,
+                                  (snap->focus_item == AC_FOCUS_TEMP) ? 3 : 2,
+                                  LV_PART_MAIN);
 
     if (snap->target_state.power) {
         lv_label_set_text_fmt(s_lbl_temp, "%u C", (unsigned)snap->target_state.temperature_c);
@@ -127,17 +147,58 @@ static void render_snapshot(const system_state_snapshot_t *snap, ui_mode_t mode,
         lv_label_set_text(s_lbl_pwr_badge, "STANDBY");
         lv_obj_set_style_bg_color(s_lbl_pwr_badge, lv_color_hex(0x374151), LV_PART_MAIN);
     }
+    if (snap->battery_mv >= 1000U) {
+        uint32_t volts = snap->battery_mv / 1000U;
+        uint32_t centivolts = (snap->battery_mv % 1000U) / 10U;
+        lv_label_set_text_fmt(s_lbl_batt, "BAT %lu.%02luV",
+                              (unsigned long)volts, (unsigned long)centivolts);
+        lv_obj_set_style_text_color(s_lbl_batt,
+                                    snap->battery_low ? lv_color_hex(0xEF4444) : lv_color_hex(0x22C55E),
+                                    LV_PART_MAIN);
+    } else {
+        lv_label_set_text(s_lbl_batt, "BAT --V");
+        lv_obj_set_style_text_color(s_lbl_batt, lv_color_hex(0x9CA3AF), LV_PART_MAIN);
+    }
+    lv_obj_set_style_border_color(s_lbl_pwr_badge, focus_color, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_lbl_pwr_badge,
+                                  (snap->focus_item == AC_FOCUS_POWER) ? 2 : 0,
+                                  LV_PART_MAIN);
 
     /* Right detail card */
-    lv_label_set_text_fmt(s_lbl_mode, "MODE:  %s", ac_mode_to_str(snap->target_state.mode));
-    lv_label_set_text_fmt(s_lbl_fan, "FAN:   %s", ac_fan_to_str(snap->target_state.fan_speed));
-    lv_label_set_text_fmt(s_lbl_swing, "SWING: %s%s",
+    bool f_mode = (snap->focus_item == AC_FOCUS_MODE);
+    bool f_fan = (snap->focus_item == AC_FOCUS_FAN);
+    bool f_swing = (snap->focus_item == AC_FOCUS_SWING);
+
+    lv_label_set_text_fmt(s_lbl_mode, "%sMODE: %s",
+                          f_mode ? "> " : "  ",
+                          ac_mode_to_str(snap->target_state.mode));
+    lv_obj_set_style_text_color(s_lbl_mode,
+                                f_mode ? focus_color : lv_color_hex(0xE5E7EB),
+                                LV_PART_MAIN);
+
+    lv_label_set_text_fmt(s_lbl_fan, "%sFAN:  %s",
+                          f_fan ? "> " : "  ",
+                          ac_fan_to_str(snap->target_state.fan_speed));
+    lv_obj_set_style_text_color(s_lbl_fan,
+                                f_fan ? focus_color : lv_color_hex(0xE5E7EB),
+                                LV_PART_MAIN);
+
+    lv_label_set_text_fmt(s_lbl_swing, "%sSWING:%s%s",
+                          f_swing ? "> " : "  ",
                           ac_swing_v_to_str(snap->target_state.swing_v),
                           snap->target_state.swing_h ? "+H" : "");
-    lv_label_set_text_fmt(s_lbl_obs, "OBS:   %s", state_observed_state_to_str(snap->observed_state));
+    lv_obj_set_style_text_color(s_lbl_swing,
+                                f_swing ? focus_color : lv_color_hex(0xE5E7EB),
+                                LV_PART_MAIN);
+
+    lv_label_set_text_fmt(s_lbl_obs, "  OBS:  %s", state_observed_state_to_str(snap->observed_state));
 
     /* Bottom status / error bar */
-    if (snap->last_error[0] != '\0') {
+    if (snap->focus_item != AC_FOCUS_NONE) {
+        lv_label_set_text_fmt(s_lbl_footer, "[%s] 1x:Next 2x:Prev Hold:Edit",
+                              state_focus_item_to_str(snap->focus_item));
+        lv_obj_set_style_text_color(s_lbl_footer, focus_color, LV_PART_MAIN);
+    } else if (snap->last_error[0] != '\0') {
         lv_label_set_text_fmt(s_lbl_footer, "ERR: %s", snap->last_error);
         lv_obj_set_style_text_color(s_lbl_footer, lv_color_hex(0xF87171), LV_PART_MAIN);
     } else if (!snap->wifi_configured || !snap->mqtt_configured) {
@@ -165,6 +226,16 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     bool has_update = false;
 
     if (xSemaphoreTake(s_data_mutex, 0) == pdTRUE) {
+#if CONFIG_AC_LCD_SLEEP_TIMEOUT_SEC > 0
+        if (s_pending_mode != UI_MODE_IDLE && s_last_activity_us > 0) {
+            int64_t idle_us = esp_timer_get_time() - s_last_activity_us;
+            int64_t timeout_us = (int64_t)CONFIG_AC_LCD_SLEEP_TIMEOUT_SEC * 1000000LL;
+            if (idle_us >= timeout_us) {
+                s_pending_mode = UI_MODE_IDLE;
+                s_dirty = true;
+            }
+        }
+#endif
         if (s_dirty) {
             local_snap = s_pending_snap;
             local_mode = s_pending_mode;
@@ -223,7 +294,12 @@ static void build_dashboard_ui(lv_display_t *disp)
 
     s_lbl_temp = lv_label_create(s_card_temp);
     lv_obj_set_style_text_font(s_lbl_temp, &lv_font_montserrat_36, LV_PART_MAIN);
-    lv_obj_align(s_lbl_temp, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_align(s_lbl_temp, LV_ALIGN_TOP_MID, 0, 2);
+
+    s_lbl_batt = lv_label_create(s_card_temp);
+    lv_obj_set_style_text_font(s_lbl_batt, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_lbl_batt, lv_color_hex(0x9CA3AF), LV_PART_MAIN);
+    lv_obj_align(s_lbl_batt, LV_ALIGN_CENTER, 0, 12);
 
     s_lbl_pwr_badge = lv_label_create(s_card_temp);
     lv_obj_set_style_text_font(s_lbl_pwr_badge, &lv_font_montserrat_14, LV_PART_MAIN);
@@ -232,7 +308,7 @@ static void build_dashboard_ui(lv_display_t *disp)
     lv_obj_set_style_radius(s_lbl_pwr_badge, 4, LV_PART_MAIN);
     lv_obj_set_style_pad_hor(s_lbl_pwr_badge, 10, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(s_lbl_pwr_badge, 3, LV_PART_MAIN);
-    lv_obj_align(s_lbl_pwr_badge, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_obj_align(s_lbl_pwr_badge, LV_ALIGN_BOTTOM_MID, 0, -2);
 
     /* Right card: Mode / Fan / Swing / Observed (168 x 106) */
     lv_obj_t *card_info = lv_obj_create(scr);
@@ -337,6 +413,12 @@ esp_err_t ui_manager_init(void)
     system_state_snapshot_t init_snap;
     state_manager_get_snapshot(&init_snap);
 
+    xSemaphoreTake(s_data_mutex, portMAX_DELAY);
+    s_pending_snap = init_snap;
+    s_pending_mode = UI_MODE_DASHBOARD;
+    s_last_activity_us = esp_timer_get_time();
+    xSemaphoreGive(s_data_mutex);
+
     if (lvgl_port_lock(1000)) {
         build_dashboard_ui(s_disp);
         render_snapshot(&init_snap, UI_MODE_DASHBOARD, 0);
@@ -369,6 +451,9 @@ void ui_manager_set_mode(ui_mode_t mode)
     }
     if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
         s_pending_mode = mode;
+        if (mode != UI_MODE_IDLE) {
+            s_last_activity_us = esp_timer_get_time();
+        }
         s_dirty = true;
         xSemaphoreGive(s_data_mutex);
     }
@@ -382,10 +467,45 @@ esp_err_t ui_manager_set_brightness(uint8_t percent)
     if (s_data_mutex != NULL) {
         if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
             s_saved_brightness = percent;
+            if (percent > 0U) {
+                s_last_activity_us = esp_timer_get_time();
+                if (s_pending_mode == UI_MODE_IDLE) {
+                    s_pending_mode = UI_MODE_DASHBOARD;
+                    s_dirty = true;
+                }
+            }
             xSemaphoreGive(s_data_mutex);
         }
     } else {
         s_saved_brightness = percent;
     }
     return lcd_driver_set_backlight(percent);
+}
+
+void ui_manager_notify_activity(void)
+{
+    if (s_data_mutex == NULL) {
+        return;
+    }
+    if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        s_last_activity_us = esp_timer_get_time();
+        if (s_pending_mode == UI_MODE_IDLE) {
+            s_pending_mode = UI_MODE_DASHBOARD;
+            s_dirty = true;
+        }
+        xSemaphoreGive(s_data_mutex);
+    }
+}
+
+bool ui_manager_is_sleeping(void)
+{
+    if (s_data_mutex == NULL) {
+        return false;
+    }
+    bool sleeping = false;
+    if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        sleeping = (s_pending_mode == UI_MODE_IDLE);
+        xSemaphoreGive(s_data_mutex);
+    }
+    return sleeping;
 }

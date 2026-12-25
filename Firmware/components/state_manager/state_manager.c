@@ -236,6 +236,45 @@ void state_manager_set_time_synced(bool synced)
     notify_listeners(&snap);
 }
 
+void state_manager_set_focus(ac_focus_item_t focus)
+{
+    if (s_mutex == NULL || focus >= AC_FOCUS_COUNT) {
+        return;
+    }
+    system_state_snapshot_t snap;
+    bool changed = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_state.focus_item != focus) {
+        s_state.focus_item = focus;
+        snap = s_state;
+        changed = true;
+    }
+    xSemaphoreGive(s_mutex);
+    if (changed) {
+        notify_listeners(&snap);
+    }
+}
+
+void state_manager_set_battery(uint32_t voltage_mv, bool low_battery)
+{
+    if (s_mutex == NULL) {
+        return;
+    }
+    system_state_snapshot_t snap;
+    bool changed = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_state.battery_mv != voltage_mv || s_state.battery_low != low_battery) {
+        s_state.battery_mv = voltage_mv;
+        s_state.battery_low = low_battery;
+        snap = s_state;
+        changed = true;
+    }
+    xSemaphoreGive(s_mutex);
+    if (changed) {
+        notify_listeners(&snap);
+    }
+}
+
 const char *state_command_state_to_str(ac_command_state_t state)
 {
     switch (state) {
@@ -254,5 +293,19 @@ const char *state_observed_state_to_str(ac_observed_state_t state)
         case AC_OBSERVED_RUNNING:   return "running";
         case AC_OBSERVED_UNKNOWN:
         default:                    return "unknown";
+    }
+}
+
+const char *state_focus_item_to_str(ac_focus_item_t focus)
+{
+    switch (focus) {
+        case AC_FOCUS_POWER:    return "PWR";
+        case AC_FOCUS_TEMP:     return "TEMP";
+        case AC_FOCUS_MODE:     return "MODE";
+        case AC_FOCUS_FAN:      return "FAN";
+        case AC_FOCUS_SWING:    return "SWING";
+        case AC_FOCUS_PROTO:    return "PROTO";
+        case AC_FOCUS_NONE:
+        default:                return "";
     }
 }

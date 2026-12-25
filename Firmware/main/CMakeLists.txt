@@ -3,5 +3,5 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_REQUIRES board_config config_store ac_protocol state_manager
                   ir_driver ac_manager wifi_manager mqtt_service
-                  ui_manager cli_console esp_system
+                  ui_manager cli_console device_hw esp_system
 )

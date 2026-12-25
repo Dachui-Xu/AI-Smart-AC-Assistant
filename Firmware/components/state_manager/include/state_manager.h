@@ -43,6 +43,18 @@ typedef enum {
     AC_OBSERVED_RUNNING,        /**< Sensor confirms AC unit is physically running */
 } ac_observed_state_t;
 
+/** Currently highlighted local menu item navigated by the onboard BOOT button. */
+typedef enum {
+    AC_FOCUS_NONE = 0,          /**< Normal dashboard view (no active button selection) */
+    AC_FOCUS_POWER,             /**< Power ON/OFF toggle */
+    AC_FOCUS_TEMP,              /**< Target temperature (16..30 C) */
+    AC_FOCUS_MODE,              /**< Operating mode (auto/cool/dry/fan/heat) */
+    AC_FOCUS_FAN,               /**< Fan speed (auto/low/medium/high) */
+    AC_FOCUS_SWING,             /**< Vertical louver swing */
+    AC_FOCUS_PROTO,             /**< Active IR protocol adapter */
+    AC_FOCUS_COUNT,
+} ac_focus_item_t;
+
 /** Immutable value-copied snapshot of full controller state for lock-free UI/MQTT reads. */
 typedef struct {
     ac_state_t target_state;                /**< Logical target AC settings */
@@ -60,6 +72,9 @@ typedef struct {
     bool mqtt_connected;                    /**< True if MQTT session is currently online */
     bool time_synced;                       /**< True once SNTP has synchronized wall-clock time */
     char reset_reason[STATE_RESET_REASON_MAX]; /**< Boot reset reason string for diagnostics */
+    ac_focus_item_t focus_item;             /**< Active BOOT button menu focus (RAM-only) */
+    uint32_t battery_mv;                    /**< Sampled Li-ion battery voltage in mV (0 = unknown) */
+    bool battery_low;                       /**< True when connected battery is below warning threshold */
 } system_state_snapshot_t;
 
 /** Listener callback invoked outside the state mutex whenever any field changes. */
@@ -97,11 +112,20 @@ void state_manager_set_mqtt_status(bool configured, bool connected);
 /** Mark whether wall-clock time has been synchronized via SNTP. */
 void state_manager_set_time_synced(bool synced);
 
+/** Update the active local BOOT-button menu highlight (RAM-only) and notify UI listeners. */
+void state_manager_set_focus(ac_focus_item_t focus);
+
+/** Update sampled Li-ion battery voltage (mV) and low-battery warning flag. */
+void state_manager_set_battery(uint32_t voltage_mv, bool low_battery);
+
 /** Convert command execution state enum to lowercase status string. */
 const char *state_command_state_to_str(ac_command_state_t state);
 
 /** Convert observed physical state enum to lowercase string ("unknown", "off", "running"). */
 const char *state_observed_state_to_str(ac_observed_state_t state);
+
+/** Convert BOOT-button focus enum to short uppercase label for LCD footer hints. */
+const char *state_focus_item_to_str(ac_focus_item_t focus);
 
 #ifdef __cplusplus
 }
