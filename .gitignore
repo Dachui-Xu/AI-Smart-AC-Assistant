@@ -1,13 +1,13 @@
 # ESP-IDF build outputs and local configuration
-firmware/build/
-firmware/managed_components/
-firmware/dependencies.lock
-firmware/sdkconfig
-firmware/sdkconfig.old
-firmware/sdkconfig.local
+Firmware/build/
+Firmware/managed_components/
+Firmware/dependencies.lock
+Firmware/sdkconfig
+Firmware/sdkconfig.old
+Firmware/sdkconfig.local
 
 # Host test binaries and scratch artifacts
-firmware/host_tests/build/
+Firmware/host_tests/build/
 *.o
 *.out
 
