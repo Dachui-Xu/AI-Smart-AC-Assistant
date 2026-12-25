@@ -1,0 +1,1480 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI Smart AC Assistant — 可视化原理与使用教程</title>
+<style>
+  :root {
+    --bg: #f6f5f0;
+    --surface: #ffffff;
+    --surface-2: #efede6;
+    --border: #ddd9ce;
+    --ink: #1a1b1f;
+    --ink-2: #4f525a;
+    --ink-3: #787b84;
+    --cobalt: #2563eb;
+    --cobalt-soft: rgba(37, 99, 235, 0.11);
+    --orange: #ea580c;
+    --orange-soft: rgba(234, 88, 12, 0.12);
+    --teal: #0d9488;
+    --teal-soft: rgba(13, 148, 136, 0.12);
+    --ember: #dc2626;
+    --ember-soft: rgba(220, 38, 38, 0.12);
+    --gold: #b45309;
+    --gold-soft: rgba(217, 119, 6, 0.13);
+    --shadow: 0 2px 10px rgba(20, 20, 24, 0.05);
+    --radius: 14px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  [data-theme="dark"] {
+    --bg: #111317;
+    --surface: #181b22;
+    --surface-2: #21252f;
+    --border: #2c313e;
+    --ink: #edeff5;
+    --ink-2: #b4b9c7;
+    --ink-3: #7c8396;
+    --cobalt: #60a5fa;
+    --cobalt-soft: rgba(96, 165, 250, 0.16);
+    --orange: #fb923c;
+    --orange-soft: rgba(251, 146, 60, 0.16);
+    --teal: #2dd4bf;
+    --teal-soft: rgba(45, 212, 191, 0.16);
+    --ember: #f87171;
+    --ember-soft: rgba(248, 113, 113, 0.16);
+    --gold: #fbbf24;
+    --gold-soft: rgba(251, 191, 36, 0.16);
+    --shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--ink);
+    font-family: var(--sans); font-size: 14px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-dot {
+    width: 11px; height: 11px; border-radius: 50%;
+    background: var(--cobalt); box-shadow: 0 0 0 4px var(--cobalt-soft);
+  }
+  .brand h1 { font-size: 15px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
+  .brand span { font-size: 12px; color: var(--ink-3); font-family: var(--mono); }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg {
+    display: inline-flex; background: var(--surface-2);
+    border: 1px solid var(--border); border-radius: 9px; padding: 2px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--ink-2);
+    padding: 5px 11px; border-radius: 7px; font-size: 12px; font-weight: 550;
+    cursor: pointer; transition: all 0.16s ease;
+  }
+  .seg button.active {
+    background: var(--surface); color: var(--ink); box-shadow: var(--shadow);
+  }
+  .icon-btn {
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--ink-2); border-radius: 8px; padding: 5px 10px;
+    font-size: 12px; cursor: pointer; font-weight: 500;
+  }
+  .icon-btn:hover { border-color: var(--cobalt); color: var(--ink); }
+
+  .studio-bar {
+    display: none;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+  }
+  .studio-bar.show { display: block; }
+  .studio-inner {
+    max-width: 1220px; margin: 0 auto;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  .step-pill {
+    font-family: var(--mono); font-size: 11px; font-weight: 650;
+    padding: 3px 8px; border-radius: 99px;
+    background: var(--cobalt-soft); color: var(--cobalt);
+    white-space: nowrap;
+  }
+  .studio-copy { flex: 1; min-width: 240px; }
+  .studio-copy strong { font-size: 14px; display: block; }
+  .studio-copy p { margin: 2px 0 0; font-size: 12.5px; color: var(--ink-2); }
+  .studio-nav { display: flex; align-items: center; gap: 6px; }
+  .btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 550;
+    cursor: pointer; transition: all 0.14s ease;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--cobalt); color: var(--cobalt); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--cobalt); border-color: var(--cobalt); color: #fff;
+  }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
+  .btn-orange {
+    background: var(--orange); border-color: var(--orange); color: #fff;
+  }
+  .btn-orange:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
+  .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+
+  .wrap { max-width: 1220px; margin: 0 auto; padding: 16px 20px 44px; }
+  .tabs {
+    display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px;
+    border-bottom: 1px solid var(--border); padding-bottom: 10px;
+  }
+  .tab {
+    border: 1px solid transparent; background: transparent; color: var(--ink-2);
+    padding: 7px 13px; border-radius: 9px; font-size: 13px; font-weight: 550;
+    cursor: pointer; transition: all 0.15s ease;
+  }
+  .tab:hover { background: var(--surface-2); color: var(--ink); }
+  .tab.active {
+    background: var(--surface); border-color: var(--border);
+    color: var(--cobalt); box-shadow: var(--shadow);
+  }
+  .panel { display: none; animation: fadeIn 0.2s ease; }
+  .panel.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+  .grid-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; }
+  .grid-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 960px) {
+    .grid-2, .grid-eq, .grid-3 { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow);
+  }
+  .card-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 0 0 10px; font-size: 14px; font-weight: 650;
+  }
+  .badge {
+    font-size: 11px; font-family: var(--mono); font-weight: 600;
+    padding: 2px 7px; border-radius: 6px;
+    background: var(--surface-2); color: var(--ink-2);
+  }
+  .badge.cobalt { background: var(--cobalt-soft); color: var(--cobalt); }
+  .badge.orange { background: var(--orange-soft); color: var(--orange); }
+  .badge.teal { background: var(--teal-soft); color: var(--teal); }
+  .badge.ember { background: var(--ember-soft); color: var(--ember); }
+  .badge.gold { background: var(--gold-soft); color: var(--gold); }
+  .muted { color: var(--ink-3); font-size: 12px; }
+  .code {
+    font-family: var(--mono); font-size: 12px; line-height: 1.5;
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 13px; overflow-x: auto;
+    white-space: pre; margin: 8px 0 0; color: var(--ink);
+  }
+  .inline-code {
+    font-family: var(--mono); font-size: 12px;
+    background: var(--surface-2); padding: 1px 5px; border-radius: 5px;
+    border: 1px solid var(--border);
+  }
+  .kv { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .kv th, .kv td {
+    text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .kv th { color: var(--ink-3); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.02em; }
+  .kv tr:last-child td { border-bottom: 0; }
+
+  /* Architecture SVG */
+  .arch-svg { width: 100%; height: auto; display: block; }
+  .arch-node { cursor: pointer; transition: opacity 0.15s ease; }
+  .arch-node rect {
+    fill: var(--surface); stroke: var(--border); stroke-width: 1.6;
+    transition: all 0.16s ease;
+  }
+  .arch-node:hover rect { stroke: var(--cobalt); }
+  .arch-node.active rect {
+    fill: var(--cobalt-soft); stroke: var(--cobalt); stroke-width: 2.4;
+  }
+  .arch-node.dim { opacity: 0.35; }
+  .arch-edge {
+    fill: none; stroke: var(--ink-3); stroke-width: 1.5; opacity: 0.55;
+    transition: all 0.16s ease;
+  }
+  .arch-edge.active {
+    stroke: var(--orange); stroke-width: 2.5; opacity: 1;
+    stroke-dasharray: 6 4; animation: dash 1.1s linear infinite;
+  }
+  @keyframes dash { to { stroke-dashoffset: -20; } }
+
+  /* Hardware LCD + LED mock */
+  .lcd-mock {
+    background: #0d1117; color: #e6edf3; border-radius: 12px;
+    border: 3px solid #2d333b; padding: 12px 14px; font-family: var(--mono);
+    position: relative; transition: filter 0.2s ease, opacity 0.2s ease;
+  }
+  .lcd-mock.sleeping { filter: brightness(0.18); }
+  .lcd-top { display: flex; justify-content: space-between; font-size: 11px; color: #8b949e; margin-bottom: 8px; }
+  .lcd-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 8px; align-items: center; }
+  .lcd-cell {
+    background: #161b22; border: 1.5px solid #30363d; border-radius: 8px;
+    padding: 6px 8px; font-size: 12px; transition: all 0.14s ease;
+  }
+  .lcd-cell.focus { border-color: #fb923c; box-shadow: 0 0 0 2px rgba(251, 146, 60, 0.3); }
+  .lcd-temp { font-size: 28px; font-weight: 700; color: #58a6ff; line-height: 1.1; }
+  .led-orb {
+    width: 18px; height: 18px; border-radius: 50%;
+    background: #2f333a; border: 2px solid #525866;
+    display: inline-block; vertical-align: middle; transition: all 0.15s ease;
+  }
+  .led-orb.blue { background: #3b82f6; box-shadow: 0 0 12px #3b82f6; border-color: #93c5fd; }
+  .led-orb.red { background: #ef4444; box-shadow: 0 0 12px #ef4444; border-color: #fca5a5; }
+
+  .slider-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+  .slider-row input[type=range] { flex: 1; accent-color: var(--cobalt); }
+  .stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+  @media (max-width: 680px) { .stat-row { grid-template-columns: repeat(2, 1fr); } }
+  .stat {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 10px;
+  }
+  .stat .k { font-size: 11px; color: var(--ink-3); }
+  .stat .v { font-family: var(--mono); font-size: 14px; font-weight: 700; margin-top: 2px; }
+
+  /* IR Controls & Oscilloscope */
+  .ctrl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
+  .ctrl label { display: block; font-size: 11px; color: var(--ink-3); margin-bottom: 3px; font-weight: 600; }
+  .ctrl select, .ctrl input[type=number] {
+    width: 100%; padding: 6px 8px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font-size: 12.5px;
+  }
+  canvas.scope {
+    width: 100%; height: 220px; display: block;
+    background: #0d1016; border-radius: 10px; border: 1px solid var(--border);
+    cursor: crosshair;
+  }
+  .byte-strip { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin-top: 10px; }
+  @media (max-width: 820px) { .byte-strip { grid-template-columns: repeat(4, 1fr); } }
+  .byte-box {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 9px; padding: 7px 6px; text-align: center; font-family: var(--mono);
+    transition: all 0.16s ease;
+  }
+  .byte-box.changed { border-color: var(--orange); background: var(--orange-soft); }
+  .byte-box .bn { font-size: 10px; color: var(--ink-3); }
+  .byte-box .bh { font-size: 15px; font-weight: 700; margin: 2px 0; }
+  .byte-box .bb { font-size: 10px; color: var(--ink-2); }
+  .byte-box .bd { font-size: 9.5px; color: var(--ink-3); font-family: var(--sans); margin-top: 2px; }
+
+  /* MQTT Builder */
+  .chk-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+  .chk-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 8px; font-size: 12px;
+  }
+  .chk-item label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-family: var(--mono); font-size: 11.5px; }
+  .chk-item select, .chk-item input[type=number] {
+    border: 1px solid var(--border); border-radius: 6px;
+    background: var(--surface); color: var(--ink); padding: 2px 5px; font-size: 11.5px;
+  }
+  .flow-pipe {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin: 10px 0;
+  }
+  .pipe-stage {
+    flex: 1; min-width: 115px;
+    background: var(--surface-2); border: 1.5px solid var(--border);
+    border-radius: 10px; padding: 10px; text-align: center;
+    cursor: pointer; transition: all 0.16s ease;
+  }
+  .pipe-stage:hover { border-color: var(--cobalt); }
+  .pipe-stage.active { border-color: var(--cobalt); background: var(--cobalt-soft); }
+  .pipe-stage.ok { border-color: var(--teal); background: var(--teal-soft); }
+  .pipe-arrow { color: var(--ink-3); font-size: 16px; font-weight: 700; }
+
+  /* Quiz */
+  .quiz-q { margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+  .quiz-q:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+  .quiz-opts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-top: 8px; }
+  @media (max-width: 680px) { .quiz-opts { grid-template-columns: 1fr; } }
+  .quiz-opt {
+    text-align: left; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--ink); border-radius: 8px; padding: 8px 10px; font-size: 12.5px;
+    cursor: pointer; transition: all 0.14s ease;
+  }
+  .quiz-opt:hover { border-color: var(--cobalt); }
+  .quiz-opt.right { border-color: var(--teal); background: var(--teal-soft); color: var(--teal); font-weight: 600; }
+  .quiz-opt.wrong { border-color: var(--ember); background: var(--ember-soft); color: var(--ember); }
+  .quiz-explain { margin-top: 6px; font-size: 12px; color: var(--ink-2); display: none; padding: 6px 9px; border-radius: 7px; background: var(--surface-2); }
+  .quiz-explain.show { display: block; }
+  .check-list { list-style: none; padding: 0; margin: 0; }
+  .check-list li {
+    display: flex; align-items: flex-start; gap: 9px;
+    padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  .check-list li:last-child { border-bottom: 0; }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+    background: var(--cobalt-soft); color: var(--cobalt);
+    font-family: var(--mono); font-size: 11px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .note-box {
+    border-left: 3px solid var(--cobalt); background: var(--cobalt-soft);
+    padding: 9px 12px; border-radius: 0 8px 8px 0; font-size: 12.5px; margin-top: 10px;
+  }
+  .note-box.warn { border-color: var(--orange); background: var(--orange-soft); }
+  .footer {
+    text-align: center; font-size: 11.5px; color: var(--ink-3);
+    margin-top: 26px; padding-top: 14px; border-top: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-dot"></div>
+    <div>
+      <h1>AI Smart AC Assistant — 可视化原理与使用教程</h1>
+      <span>ESP32-S3 · ESP-IDF v6.1.1 · Gree IR · MQTT · PySide6 · GitHub Actions</span>
+    </div>
+  </div>
+  <div class="top-actions">
+    <div class="seg" role="group" aria-label="View mode">
+      <button id="modeInteractive" class="active" onclick="setMode('interactive')">自由探索</button>
+      <button id="modeStudio" onclick="setMode('studio')">分步导览 (7步)</button>
+    </div>
+    <button class="icon-btn" id="themeBtn" onclick="toggleTheme()">深色主题</button>
+  </div>
+</header>
+
+<section class="studio-bar" id="studioBar">
+  <div class="studio-inner">
+    <span class="step-pill" id="studioPill">Step 1 / 7</span>
+    <div class="studio-copy">
+      <strong id="studioTitle"></strong>
+      <p id="studioDesc"></p>
+    </div>
+    <div class="studio-nav">
+      <button class="btn btn-sm" id="prevStep" onclick="stepStudio(-1)">← 上一步</button>
+      <button class="btn btn-sm btn-primary" id="nextStep" onclick="stepStudio(1)">下一步 →</button>
+    </div>
+  </div>
+</section>
+
+<main class="wrap">
+  <nav class="tabs" id="tabBar">
+    <button class="tab active" data-tab="arch" onclick="openTab('arch')">1. 系统全景架构</button>
+    <button class="tab" data-tab="hw" onclick="openTab('hw')">2. 硬件·电池·按键</button>
+    <button class="tab" data-tab="ir" onclick="openTab('ir')">3. 红外通信实验室</button>
+    <button class="tab" data-tab="mqtt" onclick="openTab('mqtt')">4. MQTT 控制与校验</button>
+    <button class="tab" data-tab="ci" onclick="openTab('ci')">5. 上位机 &amp; CI 打包</button>
+    <button class="tab" data-tab="use" onclick="openTab('use')">6. 实战手册 &amp; 测验</button>
+  </nav>
+
+  <!-- ==================== TAB 1: ARCHITECTURE ==================== -->
+  <section class="panel active" id="tab-arch">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">
+          <span>端到端信号与控制数据流（点击任意模块查看详情）</span>
+          <span class="badge cobalt">Single-Worker Serialized</span>
+        </div>
+        <svg class="arch-svg" viewBox="0 0 720 385" id="archSvg">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" opacity="0.6" />
+            </marker>
+          </defs>
+          <!-- Edges -->
+          <path class="arch-edge" data-from="mqtt" data-to="acm" d="M 155 62 L 265 130" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="cli" data-to="acm" d="M 155 152 L 265 152" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="btn" data-to="acm" d="M 155 242 L 265 174" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="acm" data-to="proto" d="M 415 142 L 495 92" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="proto" data-to="ir" d="M 590 120 L 590 162" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="acm" data-to="state" d="M 340 194 L 340 245" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="acm" data-to="nvs" d="M 415 174 L 495 278" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="state" data-to="ui" d="M 265 280 L 155 322" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="state" data-to="mqtt" d="M 290 250 C 210 210, 210 110, 155 78" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="hw" data-to="state" d="M 495 340 L 415 292" marker-end="url(#arr)"/>
+          <path class="arch-edge" data-from="ir" data-to="cli" d="M 510 202 C 420 225, 240 215, 155 164" marker-end="url(#arr)"/>
+
+          <!-- Left Inputs -->
+          <g class="arch-node" data-id="mqtt" transform="translate(20,32)">
+            <rect width="135" height="60" rx="10"/><text x="67" y="25" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">MQTT Service</text>
+            <text x="67" y="44" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">cmd / state / ack</text>
+          </g>
+          <g class="arch-node" data-id="cli" transform="translate(20,122)">
+            <rect width="135" height="60" rx="10"/><text x="67" y="25" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">USB CLI &amp; 上位机</text>
+            <text x="67" y="44" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">esp_console · PySide6</text>
+          </g>
+          <g class="arch-node" data-id="btn" transform="translate(20,212)">
+            <rect width="135" height="60" rx="10"/><text x="67" y="25" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">BOOT 单键 FSM</text>
+            <text x="67" y="44" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">GPIO0 单/双/长按</text>
+          </g>
+          <g class="arch-node" data-id="ui" transform="translate(20,300)">
+            <rect width="135" height="60" rx="10"/><text x="67" y="25" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">LVGL UI 屏幕</text>
+            <text x="67" y="44" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">ST7789 320×172</text>
+          </g>
+
+          <!-- Center -->
+          <g class="arch-node active" data-id="acm" transform="translate(265,112)">
+            <rect width="150" height="82" rx="12"/><text x="75" y="29" text-anchor="middle" font-weight="700" font-size="13" fill="currentColor">ac_manager</text>
+            <text x="75" y="49" text-anchor="middle" font-size="10.5" fill="var(--ink-2)">ac_ctrl_task (Prio 6)</text>
+            <text x="75" y="66" text-anchor="middle" font-size="10" fill="var(--ink-3)">队列串行 · 去重 · 校验</text>
+          </g>
+          <g class="arch-node" data-id="state" transform="translate(265,245)">
+            <rect width="150" height="66" rx="12"/><text x="75" y="27" text-anchor="middle" font-weight="700" font-size="13" fill="currentColor">state_manager</text>
+            <text x="75" y="46" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">互斥快照 + 观察者通知</text>
+          </g>
+
+          <!-- Right -->
+          <g class="arch-node" data-id="proto" transform="translate(495,55)">
+            <rect width="190" height="64" rx="10"/><text x="95" y="27" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">ac_protocol 适配层</text>
+            <text x="95" y="46" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">gree_yaw1f / gree_ybofb</text>
+          </g>
+          <g class="arch-node" data-id="ir" transform="translate(495,162)">
+            <rect width="190" height="64" rx="10"/><text x="95" y="27" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">ir_driver (RMT 外设)</text>
+            <text x="95" y="46" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">TX GPIO4 · RX GPIO5</text>
+          </g>
+          <g class="arch-node" data-id="nvs" transform="translate(495,250)">
+            <rect width="190" height="54" rx="10"/><text x="95" y="24" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">config_store (NVS)</text>
+            <text x="95" y="41" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">CRC32 配置 &amp; 4 组原始槽</text>
+          </g>
+          <g class="arch-node" data-id="hw" transform="translate(495,318)">
+            <rect width="190" height="52" rx="10"/><text x="95" y="22" text-anchor="middle" font-weight="650" font-size="12.5" fill="currentColor">device_hw</text>
+            <text x="95" y="39" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">ADC GPIO1 · WS2812 GPIO38</text>
+          </g>
+        </svg>
+        <p class="muted" style="margin:6px 0 0;">为什么用单个 <span class="inline-code">ac_ctrl_task</span> 串行消费队列？因为 MQTT、串口和物理按键可能同时到达，串行执行可彻底消除 RMT 发射竞态、目标状态合并冲突和 NVS 并发写入。</p>
+      </div>
+
+      <div class="card" id="archDetail">
+        <div class="card-title">
+          <span id="adTitle">ac_manager（控制中枢）</span>
+          <span class="badge orange" id="adBadge">核心调度</span>
+        </div>
+        <p id="adDesc" style="margin:0 0 10px;"></p>
+        <table class="kv">
+          <tr><th>源码路径</th><td><span class="inline-code" id="adPath"></span></td></tr>
+          <tr><th>关键约束</th><td id="adConstraint"></td></tr>
+          <tr><th>如何扩展 / 修改</th><td id="adExtend"></td></tr>
+        </table>
+        <div class="note-box" id="adNote"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 2: HARDWARE & POWER ==================== -->
+  <section class="panel" id="tab-hw">
+    <div class="grid-eq">
+      <div class="card">
+        <div class="card-title">
+          <span>锂电池电压检测 &amp; LDO 压降滞回模拟器</span>
+          <span class="badge teal">ME6217C33M5G · GPIO1</span>
+        </div>
+        <p class="muted" style="margin-top:0;">原理图 V1.2 使用 <b>200kΩ / 100kΩ</b> 分压（分压比 1/3）接入 <b>GPIO1 (ADC1_CH0)</b>。由于 Wi-Fi 发射瞬时电流 &gt;300 mA 时 LDO 有压降余量需求，默认低电量阈值设为 <b>3.70 V</b>（滞回 <b>100 mV</b>，连续 <b>2 次</b>采样确认）。</p>
+        <div class="slider-row">
+          <span style="font-size:12px;font-weight:600;width:82px;">电池电压</span>
+          <input type="range" id="vbatSlider" min="2500" max="4200" step="10" value="3850" oninput="updateBatterySim(false)" />
+          <strong style="font-family:var(--mono);width:66px;text-align:right;" id="vbatLabel">3.85 V</strong>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <button class="btn btn-sm" onclick="setVbat(4150)">满电 4.15V</button>
+          <button class="btn btn-sm" onclick="setVbat(3850)">正常 3.85V</button>
+          <button class="btn btn-sm" onclick="setVbat(3680)">低压 3.68V (触发)</button>
+          <button class="btn btn-sm" onclick="setVbat(3750)">回升 3.75V (滞回保持)</button>
+          <button class="btn btn-sm" onclick="setVbat(2600)">仅 USB (未接电池)</button>
+          <button class="btn btn-sm btn-primary" onclick="sampleBatteryTick()">模拟采样一次 (+5s)</button>
+        </div>
+        <div class="stat-row">
+          <div class="stat"><div class="k">ADC 引脚电压 (1/3)</div><div class="v" id="batAdcV">1.28 V</div></div>
+          <div class="stat"><div class="k">LDO 余量 (Vbat-3.3V)</div><div class="v" id="batHeadroom">0.55 V</div></div>
+          <div class="stat"><div class="k">防抖计数 (需 2/2)</div><div class="v" id="batDebounce">0 / 2</div></div>
+          <div class="stat"><div class="k">状态机判定</div><div class="v" id="batState">NORMAL</div></div>
+        </div>
+        <div class="note-box" id="batExplain" style="margin-top:10px;">当前电池电压充足，满足 ME6217C33M5G 压差及 Wi-Fi 瞬时发射峰值余量。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>BOOT 单键菜单 FSM &amp; 自动息屏模拟器</span>
+          <span class="badge cobalt">GPIO0 · Active LOW</span>
+        </div>
+        <div class="lcd-mock" id="lcdMock">
+          <div class="lcd-top">
+            <span id="lcdWifi">Wi-Fi: OK</span>
+            <span>BAT: <b id="lcdBat">3.85V</b></span>
+            <span>LED: <span class="led-orb" id="ledOrb"></span> <span id="ledText">OFF</span></span>
+          </div>
+          <div class="lcd-grid">
+            <div class="lcd-cell" id="cell-power">
+              <div style="font-size:10px;color:#8b949e;">POWER</div>
+              <div id="val-power" style="font-weight:700;color:#3fb950;">ON</div>
+            </div>
+            <div class="lcd-cell" id="cell-temp">
+              <div style="font-size:10px;color:#8b949e;">TEMP</div>
+              <div class="lcd-temp" id="val-temp">25°C</div>
+            </div>
+            <div class="lcd-cell" id="cell-mode">MODE: <b id="val-mode">cool</b></div>
+            <div class="lcd-cell" id="cell-fan">FAN: <b id="val-fan">auto</b></div>
+            <div class="lcd-cell" id="cell-swing">SWING: <b id="val-swing">off</b></div>
+            <div class="lcd-cell" id="cell-proto">PROTO: <b id="val-proto">gree_yaw1f</b></div>
+          </div>
+          <div style="margin-top:8px;font-size:10.5px;color:#8b949e;" id="lcdFooter">空闲状态 — 30 秒无操作自动息屏</div>
+        </div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px;">
+          <button class="btn btn-sm btn-primary" onclick="simBtn('single')">单击（下一项）</button>
+          <button class="btn btn-sm" onclick="simBtn('double')">双击（上一项）</button>
+          <button class="btn btn-sm btn-orange" onclick="simBtn('long')">长按 ≥600ms（修改/发射）</button>
+          <button class="btn btn-sm" onclick="simBtn('sleep')">模拟 30s 超时息屏</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0;">规律：息屏后首次按键<b>仅唤醒屏幕不误触发红外</b>；蓝灯双闪表示正在发射红外（优先级高于低电量红灯慢闪）。</p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px;">
+      <div class="card-title"><span>Waveshare ESP32-S3-LCD-1.47B 关键引脚映射表</span><span class="badge">board_config.h</span></div>
+      <table class="kv">
+        <thead><tr><th>GPIO</th><th>外设 / 功能</th><th>电气特性与注意事项</th></tr></thead>
+        <tbody>
+          <tr><td><span class="inline-code">GPIO4</span></td><td>IR TX 红外发射</td><td>RMT 38 kHz 载波（1/3 占空比），高电平驱动外部三极管/MOSFET</td></tr>
+          <tr><td><span class="inline-code">GPIO5</span></td><td>IR RX 红外接收</td><td>连接 VS1838B/TSOP4838 解调输出，<b>空闲高电平、有载波拉低</b>（Active-LOW）</td></tr>
+          <tr><td><span class="inline-code">GPIO0</span></td><td>BOOT 用户按键</td><td>10k 上拉，低电平有效，Strapping 引脚（仅启动采样）</td></tr>
+          <tr><td><span class="inline-code">GPIO1</span></td><td>锂电池电压 ADC</td><td>200k / 100k 分压（Vbat / 3），接入 ADC1_CH0</td></tr>
+          <tr><td><span class="inline-code">GPIO38</span></td><td>WS2812B RGB 灯</td><td>RMT 10 MHz 字节编码器驱动（GRB 顺序），蓝牙发射双闪 / 低电红闪</td></tr>
+          <tr><td><span class="inline-code">GPIO39-42, 45-46</span></td><td>ST7789V3 LCD</td><td>SPI2 (40 MHz) + 背光 MOSFET (GPIO46)</td></tr>
+          <tr><td><span class="inline-code">GPIO47/48, 12/13</span></td><td>QMI8658A IMU（二期）</td><td>I2C 0x6B + 中断引脚，已预留用于物理运行状态反馈</td></tr>
+          <tr><td><span class="inline-code">GPIO26–37</span></td><td>内部 Flash/PSRAM</td><td><b>严禁占用</b>（16MB QIO Flash + 8MB Octal PSRAM）</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 3: IR LAB ==================== -->
+  <section class="panel" id="tab-ir">
+    <div class="card">
+      <div class="card-title">
+        <span>格力 8 字节协议实时编码器 &amp; 38 kHz 波形示波器</span>
+        <span class="badge cobalt" id="irProtoBadge">gree_yaw1f (70 pulses)</span>
+      </div>
+      <div class="ctrl-grid">
+        <div class="ctrl"><label>电源 (Power)</label><select id="irPower" onchange="renderIrLab()"><option value="1" selected>ON (开机)</option><option value="0">OFF (关机)</option></select></div>
+        <div class="ctrl"><label>模式 (Mode)</label><select id="irMode" onchange="renderIrLab()"><option value="auto">auto</option><option value="cool" selected>cool (制冷)</option><option value="dry">dry (除湿·强制低风)</option><option value="fan">fan (送风)</option><option value="heat">heat (制热)</option></select></div>
+        <div class="ctrl"><label>温度 (16–30°C)</label><input type="number" id="irTemp" min="16" max="30" value="25" oninput="renderIrLab()" /></div>
+        <div class="ctrl"><label>风速 (Fan)</label><select id="irFan" onchange="renderIrLab()"><option value="auto" selected>auto</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></div>
+        <div class="ctrl"><label>上下扫风</label><select id="irSwingV" onchange="renderIrLab()"><option value="off" selected>off</option><option value="auto">auto</option><option value="up">up</option><option value="mid_up">mid_up</option><option value="middle">middle</option><option value="mid_down">mid_down</option><option value="down">down</option></select></div>
+        <div class="ctrl"><label>遥控型号</label><select id="irModel" onchange="renderIrLab()"><option value="1" selected>YAW1F (ModelA=1)</option><option value="0">YBOFB (ModelA=0)</option></select></div>
+        <div class="ctrl"><label>左右扫风</label><select id="irSwingH" onchange="renderIrLab()"><option value="0" selected>OFF</option><option value="1">ON</option></select></div>
+        <div class="ctrl"><label>屏显 Light / 节能 Econo</label><div style="display:flex;gap:4px;"><select id="irLight" onchange="renderIrLab()"><option value="1" selected>灯开</option><option value="0">灯关</option></select><select id="irEcono" onchange="renderIrLab()"><option value="0" selected>常规</option><option value="1">节能</option></select></div></div>
+      </div>
+
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0 8px;">
+        <div class="seg">
+          <button id="viewFull" class="active" onclick="setIrView('full')">完整帧 (70 脉冲)</button>
+          <button id="viewZoom" onclick="setIrView('zoom')">放大前导头+Byte0</button>
+        </div>
+        <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="chkCarrier" checked onchange="drawIrScope()" /> 叠加 38kHz 载波示意</label>
+        <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="chkRxInv" checked onchange="drawIrScope()" /> 显示 GPIO5 接收反相波形</label>
+        <span class="muted" id="irHoverReadout" style="margin-left:auto;font-family:var(--mono);">移动鼠标到波形上测量脉宽 µs</span>
+      </div>
+
+      <canvas class="scope" id="irCanvas" width="1140" height="220"></canvas>
+
+      <div class="byte-strip" id="greeBytes"></div>
+      <div class="note-box" id="greeChecksumBox" style="font-family:var(--mono);font-size:12px;"></div>
+    </div>
+
+    <div class="grid-eq" style="margin-top:14px;">
+      <div class="card">
+        <div class="card-title"><span>为什么空调遥控器要“调制 38 kHz 载波”？</span><span class="badge orange">物理原理</span></div>
+        <ul style="margin:0;padding-left:18px;font-size:12.8px;line-height:1.65;">
+          <li>环境光（日光灯、太阳光）中含有大量直流/低频红外线；直接发高低电平会被完全淹没。</li>
+          <li>发射端（<b>GPIO4</b>）在 <b>Mark</b> 段把红外 LED 以 <b>38 kHz（周期 26.3 µs，1/3 占空比）</b>高速闪烁，既抗干扰又省电防发热。</li>
+          <li>接收端（<b>GPIO5</b>，VS1838B）内置 38 kHz 带通滤波器与检波器，自动剥离载波并<b>反相输出</b>：检测到 38 kHz 脉冲时拉低（0V），静音 Gap 段恢复高电平（3.3V）。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>格力 70 对脉冲帧结构（LSB-First 低位在前）</span><span class="badge">ac_protocol_gree.c</span></div>
+        <table class="kv">
+          <tr><td><b>Header</b></td><td>Mark 9000 µs + Space 4500 µs（引导头）</td></tr>
+          <tr><td><b>Block 1</b></td><td>Byte 0..3（32 bit）：模式 / 电源 / 温度 / 型号 / 固定值 <span class="inline-code">0x50</span></td></tr>
+          <tr><td><b>Footer</b></td><td>固定 3 bit <span class="inline-code">0b010</span>（LSB 顺序 0, 1, 0）</td></tr>
+          <tr><td><b>Gap</b></td><td>Mark 620 µs + Space <b>19980 µs</b>（帧间长静音分隔）</td></tr>
+          <tr><td><b>Block 2</b></td><td>Byte 4..7（32 bit）：扫风 / <span class="inline-code">0x20</span> / 节能 / 4-bit 校验和</td></tr>
+          <tr><td><b>Stop</b></td><td>Mark 620 µs + Space 0 µs（结束脉冲）</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 4: MQTT LAB ==================== -->
+  <section class="panel" id="tab-mqtt">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">
+          <span>交互式 MQTT Partial-Patch 指令生成器 &amp; 固件校验模拟器</span>
+          <span class="badge cobalt">home/ac/cmd</span>
+        </div>
+        <p class="muted" style="margin-top:0;">勾选需要修改的字段（未勾选字段保留设备当前状态）。尝试重复发送同一 <span class="inline-code">command_id</span> 或把温度设为 35°C，观察固件如何返回 <span class="inline-code">duplicate</span> / <span class="inline-code">invalid</span>。</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center;">
+          <label style="font-size:12px;">command_id:</label>
+          <input id="mqCmdId" value="cmd-101" style="padding:4px 8px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--ink);font-family:var(--mono);width:130px;"/>
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="mqTimeSynced" checked/> SNTP 已校时</label>
+          <label style="font-size:12px;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="mqExpired"/> 模拟已过期 (expires_at)</label>
+        </div>
+        <div class="chk-grid">
+          <div class="chk-item"><label><input type="checkbox" id="mc_power" checked/> power</label><select id="mv_power"><option value="true" selected>true</option><option value="false">false</option></select></div>
+          <div class="chk-item"><label><input type="checkbox" id="mc_mode" checked/> mode</label><select id="mv_mode"><option>auto</option><option selected>cool</option><option>dry</option><option>fan</option><option>heat</option></select></div>
+          <div class="chk-item"><label><input type="checkbox" id="mc_temp" checked/> temperature</label><input type="number" id="mv_temp" value="25" min="0" max="100" style="width:62px;"/></div>
+          <div class="chk-item"><label><input type="checkbox" id="mc_fan"/> fan_speed</label><select id="mv_fan"><option>auto</option><option>low</option><option>medium</option><option>high</option></select></div>
+          <div class="chk-item"><label><input type="checkbox" id="mc_swingv"/> swing_v</label><select id="mv_swingv"><option>off</option><option selected>auto</option><option>up</option><option>middle</option><option>down</option></select></div>
+          <div class="chk-item"><label><input type="checkbox" id="mc_light"/> light</label><select id="mv_light"><option value="true">true</option><option value="false" selected>false</option></select></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+          <button class="btn btn-primary" onclick="sendSimMqtt()">发送指令 → 模拟 ESP32 校验</button>
+          <button class="btn" onclick="nextCmdId()">生成新 command_id</button>
+          <button class="btn" onclick="clearDedup()">清空去重缓存</button>
+        </div>
+        <div class="code" id="mqCmdJson"></div>
+        <div class="muted" style="margin-top:8px;">对应命令行调试（<span class="inline-code">mosquitto_pub</span>）：</div>
+        <div class="code" id="mqCliOut"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>ESP32-S3 执行结果 &amp; 5 个 Topic 说明</span><span class="badge teal" id="mqDedupBadge">去重槽 0 / 4</span></div>
+        <div class="muted"><b>1. 下行回执</b> <span class="inline-code">home/ac/ack</span> (QoS 1, Non-Retained)</div>
+        <div class="code" id="mqAckOut">点击左侧“发送指令”查看实时回执…</div>
+        <div class="muted" style="margin-top:10px;"><b>2. 状态快照</b> <span class="inline-code">home/ac/state</span> (QoS 1, Retained)</div>
+        <div class="code" id="mqStateOut"></div>
+        <div class="muted" style="margin-top:10px;"><b>全部 5 个 Topic：</b></div>
+        <table class="kv" style="margin-top:4px;">
+          <tr><td><span class="inline-code">/cmd</span></td><td>订阅 QoS1，控制指令（禁止发 Retain）</td></tr>
+          <tr><td><span class="inline-code">/state</span></td><td>发布 QoS1 <b>Retain</b>，全量状态</td></tr>
+          <tr><td><span class="inline-code">/ack</span></td><td>发布 QoS1，单条指令回执与错误码</td></tr>
+          <tr><td><span class="inline-code">/availability</span></td><td>发布 QoS1 <b>Retain</b>，online / LWT offline</td></tr>
+          <tr><td><span class="inline-code">/telemetry</span></td><td>发布 QoS0，每 60s 上报 RSSI/Heap/Uptime</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 5: HOST APP & CI ==================== -->
+  <section class="panel" id="tab-ci">
+    <div class="card">
+      <div class="card-title">
+        <span>GitHub Actions 自动打包流水线（点击节点查看 YAML 原理与排障）</span>
+        <span class="badge cobalt">.github/workflows/build-host-app.yml</span>
+      </div>
+      <div class="flow-pipe" id="ciPipe">
+        <div class="pipe-stage active" data-ci="trigger" onclick="selectCi('trigger')"><b>1. 触发 (on:)</b><div class="muted">push / release / 手动</div></div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-stage ok" data-ci="test" onclick="selectCi('test')"><b>2. Unit Tests</b><div class="muted">ubuntu-latest · 4s</div></div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-stage" data-ci="matrix" onclick="selectCi('matrix')"><b>3. Matrix 并行构建</b><div class="muted">Win / macOS-arm64 / x64</div></div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-stage" data-ci="artifact" onclick="selectCi('artifact')"><b>4. Artifacts 归档</b><div class="muted">3 个 .zip (保留30天)</div></div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-stage" data-ci="release" onclick="selectCi('release')"><b>5. Release 挂载</b><div class="muted">发布 Tag 自动上传</div></div>
+      </div>
+      <div class="grid-eq" style="margin-top:10px;">
+        <div>
+          <strong id="ciTitle">1. 触发规则（on:）</strong>
+          <p id="ciDesc" style="margin:6px 0 8px;color:var(--ink-2);font-size:13px;"></p>
+          <div class="note-box" id="ciTip"></div>
+        </div>
+        <div class="code" id="ciYaml" style="margin:0;"></div>
+      </div>
+    </div>
+
+    <div class="grid-eq" style="margin-top:14px;">
+      <div class="card">
+        <div class="card-title"><span>macOS 为什么有 arm64 和 x64？怎么选？</span><span class="badge">CPU 架构</span></div>
+        <table class="kv">
+          <tr><td><b>arm64</b></td><td>Apple Silicon（M1 / M2 / M3 / M4，2020 年底及之后的新 Mac），原生运行最快最省电。</td></tr>
+          <tr><td><b>x64</b></td><td>Intel 处理器 Mac（老款 i5/i7/i9）。M 系列 Mac 也可通过 Rosetta 2 转译运行。</td></tr>
+        </table>
+        <div class="note-box warn">未公证的 macOS <span class="inline-code">.app</span> 首次解压打开若被拦截，在终端运行一次：<br/><span class="inline-code">xattr -cr /你的路径/AC-Assistant-Studio.app</span></div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>PySide6 上位机关键设计</span><span class="badge teal">host_app/</span></div>
+        <ul style="margin:0;padding-left:18px;font-size:12.8px;line-height:1.65;">
+          <li><b>防复位打开串口</b>：在 <span class="inline-code">ser.open()</span> 之前先设 <span class="inline-code">dtr=False, rts=False</span>，防止连接原生 USB JTAG 时误把 ESP32-S3 复位进下载模式。</li>
+          <li><b>跨线程安全</b>：<span class="inline-code">SerialWorker(QThread)</span> 负责阻塞读写与分片重组，通过 Qt Signal 投递波形与备注给主线程渲染。</li>
+          <li><b>双帧 Diff &amp; 导出</b>：自动对比两帧格力语义字段 + 字节 XOR 掩码 + 脉宽变化，支持导出 JSON 与 C99 <span class="inline-code">ir_pulse_t[]</span>。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 6: QUICKSTART & QUIZ ==================== -->
+  <section class="panel" id="tab-use">
+    <div class="grid-eq">
+      <div class="card">
+        <div class="card-title"><span>从零跑通全链路：5 步实战手册</span><span class="badge teal">Quickstart</span></div>
+        <ul class="check-list">
+          <li><span class="step-num">1</span><div><b>构建与烧录固件</b>：在 <span class="inline-code">Firmware/</span> 下使用 ESP-IDF v6.1.1（确保路径无中文）执行 <span class="inline-code">idf.py set-target esp32s3</span> 与 <span class="inline-code">idf.py build flash</span>。</div></li>
+          <li><span class="step-num">2</span><div><b>连接上位机配网</b>：打开 <b>AC-Assistant-Studio</b> 选择 <span class="inline-code">[ESP32]</span> 串口并连接，在左侧面板填入 Wi-Fi 与 MQTT Broker 地址点击发送，执行 <span class="inline-code">status</span> 确认 IP 与 MQTT 在线。</div></li>
+          <li><span class="step-num">3</span><div><b>红外抓包与协议匹配</b>：点击“开启红外抓包（<span class="inline-code">ir_rx start</span>）”，用原装遥控器对准 GPIO5 按一次键。若识别为 <span class="inline-code">gree_yaw1f/ybofb</span> 点“一键切换设备协议”；非格力遥控器可存入 NVS 槽位 <span class="inline-code">0..3</span> 或用“双帧对比”分析。</div></li>
+          <li><span class="step-num">4</span><div><b>远程 MQTT 控制验证</b>：向 <span class="inline-code">home/ac/cmd</span> 发送 JSON（见第 4 页生成器），同时观察 <span class="inline-code">/ack</span> 回执、WS2812B 蓝灯双闪及空调响应。</div></li>
+          <li><span class="step-num">5</span><div><b>本地 / 云端打包发布</b>：推送 <span class="inline-code">host_app/</span> 自动触发 Actions；或在本地直接运行 <span class="inline-code">build_windows.bat</span> / <span class="inline-code">build_macos.sh</span>。发布 GitHub Release 后三个压缩包会自动挂载到下载页。</div></li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>理解小测验（每题均附原因解析）</span><span class="badge cobalt" id="quizScore">得分 0 / 4</span></div>
+        <div id="quizBox"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    AI Smart AC Assistant — Offline Interactive Visual Tutorial · 数据与规则直接提取自仓库源码（<span class="inline-code">Firmware/</span>、<span class="inline-code">host_app/</span>、<span class="inline-code">docs/MQTT_PROTOCOL.md</span>、<span class="inline-code">.github/workflows/build-host-app.yml</span>）
+  </footer>
+</main>
+
+<script>
+// ------------------ Theme & Mode ------------------
+let currentTheme = 'light';
+let currentMode = 'interactive';
+let studioIdx = 0;
+
+function toggleTheme() {
+  currentTheme = currentTheme === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', currentTheme);
+  document.getElementById('themeBtn').textContent = currentTheme === 'light' ? '深色主题' : '浅色主题';
+  drawIrScope();
+}
+
+function openTab(id) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + id));
+  if (id === 'ir') setTimeout(drawIrScope, 20);
+}
+
+const STUDIO_STEPS = [
+  { tab: 'arch', node: 'acm', title: '全局架构：单工作线程串行调度', desc: '所有控制源（MQTT、串口、BOOT 按键）都汇聚到 ac_manager 队列，避免红外发射竞态与 NVS 冲突。' },
+  { tab: 'hw', title: '硬件与电源：3.70V 低电量保护', desc: '拖动电池滑块感受 200k/100k 分压、ME6217C33M5G LDO 余量与 100mV 滞回防抖逻辑。' },
+  { tab: 'hw', title: '本地交互：BOOT 单键状态机', desc: '试试单击切换选项、双击回退、长按应用修改，以及息屏后首次按键仅唤醒屏幕。' },
+  { tab: 'ir', title: '红外物理与格力 8 字节协议', desc: '调节温度或型号，实时观察 70 对脉冲波形、38kHz 载波、GPIO5 反相接收及校验和公式。' },
+  { tab: 'mqtt', title: 'MQTT 控制与幂等校验链路', desc: '只勾选 temperature 体验 Partial Patch；连点两次“发送指令”体验 4 槽位去重拒绝。' },
+  { tab: 'ci', ci: 'matrix', title: '上位机与 GitHub Actions 矩阵打包', desc: '了解 YAML 流水线如何一次推送自动拉起 Windows、macOS-arm64 与 macOS-x64 三台云主机编译。' },
+  { tab: 'use', title: '实战清单与快速自测', desc: '按 5 步清单完成实机联调，并用右侧 4 道小测验巩固关键原理。' }
+];
+
+function setMode(mode) {
+  currentMode = mode;
+  document.getElementById('modeInteractive').classList.toggle('active', mode === 'interactive');
+  document.getElementById('modeStudio').classList.toggle('active', mode === 'studio');
+  document.getElementById('studioBar').classList.toggle('show', mode === 'studio');
+  if (mode === 'studio') applyStudioStep(studioIdx);
+}
+
+function stepStudio(delta) {
+  studioIdx = Math.max(0, Math.min(STUDIO_STEPS.length - 1, studioIdx + delta));
+  applyStudioStep(studioIdx);
+}
+
+function applyStudioStep(i) {
+  const s = STUDIO_STEPS[i];
+  document.getElementById('studioPill').textContent = `Step ${i + 1} / ${STUDIO_STEPS.length}`;
+  document.getElementById('studioTitle').textContent = s.title;
+  document.getElementById('studioDesc').textContent = s.desc;
+  document.getElementById('prevStep').disabled = (i === 0);
+  document.getElementById('nextStep').disabled = (i === STUDIO_STEPS.length - 1);
+  openTab(s.tab);
+  if (s.node) selectArchNode(s.node);
+  if (s.ci) selectCi(s.ci);
+}
+
+document.addEventListener('keydown', e => {
+  if (currentMode !== 'studio') return;
+  if (e.key === 'ArrowRight') stepStudio(1);
+  if (e.key === 'ArrowLeft') stepStudio(-1);
+});
+
+// ------------------ Tab 1: Architecture ------------------
+const ARCH_INFO = {
+  acm: {
+    title: 'ac_manager（控制中枢）', badge: '核心调度',
+    path: 'Firmware/components/ac_manager/ac_manager.c',
+    desc: '拥有唯一的 FreeRTOS 工作任务 ac_ctrl_task（优先级 6）和深度为 8 的命令队列。负责命令校验、4 槽位去重、编码发射红外、保存 NVS、并触发 MQTT ACK/State 上报。',
+    constraint: '订阅 ESP Task Watchdog（每 2s 喂狗）；BOOT 按键以 50ms esp_timer 轮询防抖。',
+    extend: '新增控制动作（如定时关机、新模式）只需扩展 ac_work_type_t 并在 handle_ac_command 中处理。',
+    note: '因为所有写状态操作都在 ac_ctrl_task 内串行执行，适配器指针 s_adapter 与去重缓存 s_dedup 无需额外加锁。'
+  },
+  mqtt: {
+    title: 'mqtt_service（网络传输与编解码）', badge: 'QoS1 / LWT',
+    path: 'Firmware/components/mqtt_service/mqtt_service.c',
+    desc: '仅当 Wi-Fi 获取 IP 且 NVS 已配置 Broker URI 时才懒启动客户端。内置 cJSON 严格类型校验、最大 1024 字节分片接收重组、LWT 遗嘱与周期遥测定时器。',
+    constraint: '发布采用非阻塞 esp_mqtt_client_enqueue()，销毁客户端时临时释放互斥锁防止回调死锁。',
+    extend: '在 mqtt_codec_parse_command() 增加 JSON 键解析，并在 mqtt_codec_format_state_json() 同步序列化。',
+    note: 'Client ID 按 Wi-Fi STA MAC 自动生成（ac-ctrl-xxxxxx），多台设备接入同一 Broker 不会互踢。'
+  },
+  cli: {
+    title: 'cli_console（USB 串口控制台）', badge: '配网 & 抓包',
+    path: 'Firmware/components/cli_console/cli_console.c',
+    desc: '基于 esp_console 通过 USB Serial/JTAG（115200 8N1）提供 wifi、mqtt、ac、ir_rx、ir_raw、lcd、status、reboot 命令，也是 PySide6 上位机的直接通信后端。',
+    constraint: '行长上限 256 字节；ir_rx 回调直接输出 (mark,space) 脉冲对供上位机实时解析波形。',
+    extend: '新增 `static int cmd_<name>(int argc, char **argv)` 并在 register_commands() 注册即可。',
+    note: '不改动固件也能配合上位机使用，因为上位机直接解析现有 `[IR RX] Captured ...` 输出。'
+  },
+  btn: {
+    title: 'BOOT 单键 FSM（本地应急控制）', badge: 'GPIO0',
+    path: 'Firmware/components/ac_manager/ac_manager.c',
+    desc: '只用板载 1 颗 BOOT 键实现完整本地菜单：单击下一项、双击上一项、长按 ≥600ms 调整/发射（温度支持长按连发），5 秒无操作自动退出焦点框。',
+    constraint: '息屏状态下首次按下只唤醒 LCD 背光，吞掉本次动作避免误开关空调。',
+    extend: '在 ac_focus_item_t 中增加枚举项，并在 btn_apply_focus_action() 添加对应分支。',
+    note: '即使断网或没有手机，依然能完整控制空调开关、温度、模式、风速、扫风与协议切换。'
+  },
+  proto: {
+    title: 'ac_protocol（可插拔协议适配层）', badge: '品牌解耦',
+    path: 'Firmware/components/ac_protocol/ac_protocol_gree.c',
+    desc: '上层模块只认识协议无关的 ac_state_t；品牌编码/解码封装在 ac_protocol_adapter_t 中。当前内置 gree_yaw1f 与 gree_ybofb。',
+    constraint: '纯 C99 编写，无 FreeRTOS 依赖，可在主机 gcc 下直接跑单元测试。',
+    extend: '新增 ac_protocol_<brand>.c 实现 encode/decode 回调，并加入 s_adapters[] 数组。',
+    note: '格力 YAW1F 与 YBOFB 的核心区别在于 Byte 2 的 bit 6（ModelA 位：1 vs 0）。'
+  },
+  ir: {
+    title: 'ir_driver（RMT 硬件收发驱动）', badge: '38 kHz RMT',
+    path: 'Firmware/components/ir_driver/ir_driver.c',
+    desc: '利用 ESP32-S3 硬件 RMT 外设在微秒级精度下发送 38 kHz 调制红外脉冲（GPIO4）并捕获解调接收信号（GPIO5）。',
+    constraint: 'RMT 计数位宽 15-bit，单段 mark/space 必须 ≤ 32767 µs。',
+    extend: '若硬件引脚变更，统一在 menuconfig 修改 CONFIG_AC_IR_TX_GPIO / CONFIG_AC_IR_RX_GPIO。',
+    note: '软件无需延时死循环调制载波，完全由硬件 RMT 波形发生器完成，不抖动且几乎不占 CPU。'
+  },
+  state: {
+    title: 'state_manager（线程安全状态总线）', badge: '观察者模式',
+    path: 'Firmware/components/state_manager/state_manager.c',
+    desc: '集中保存 target_state、observed_state（二期 IMU）、网络状态、电池电压与菜单焦点。',
+    constraint: '先在锁内拷贝栈上快照，释放互斥锁后再回调最多 4 个监听器，彻底避免死锁。',
+    extend: '二期 QMI8658A 传感器仅需调用 state_manager_set_observed() 即可打通 UI 与 MQTT。',
+    note: '严格区分“目标状态（已发命令）”和“物理观测状态（真实运行）”，避免虚假状态同步。'
+  },
+  ui: {
+    title: 'ui_manager（LVGL 9 仪表盘）', badge: 'ST7789V3',
+    path: 'Firmware/components/ui_manager/ui_manager.c',
+    desc: '基于 esp_lvgl_port 驱动 320×172 横屏 LCD，展示温度大字、模式/风速/扫风卡片、Wi-Fi/MQTT 状态及电池电压，支持无操作自动息屏。',
+    constraint: '所有 LVGL API 必须在 lvgl_port_lock() 保护下调用；默认 30s 无活动关闭背光。',
+    extend: '可在 build_dashboard_ui() 添加图标或二期传感器页面。',
+    note: '兼容 LVGL 9 新 API，已使用 lv_obj_set_scrollable(..., false) 消除废弃警告。'
+  },
+  nvs: {
+    title: 'config_store（CRC32 持久化存储）', badge: 'Flash 保护',
+    path: 'Firmware/components/config_store/config_store.c',
+    desc: '在 NVS ac_cfg 命名空间内保存 Wi-Fi/MQTT 凭据、空调目标状态、协议名与 4 个原始红外学习槽位（ir_raw 0..3）。',
+    constraint: '所有记录附带 CRC32 校验，且状态未变化时跳过写入以降低 Flash 磨损。',
+    extend: '修改结构体布局时请递增 schema version 并提供默认回退。',
+    note: '凭据永不硬编码进源码仓库，全部通过运行时串口配置存入 NVS。'
+  },
+  hw: {
+    title: 'device_hw（电池 ADC & WS2812B）', badge: '低电告警',
+    path: 'Firmware/components/device_hw/device_hw.c',
+    desc: '定时采样 GPIO1（8 次均值 + 曲线拟合校准）监控锂电池电压；使用 RMT 10 MHz 驱动板载 WS2812B（GPIO38）状态灯。',
+    constraint: '低于 2.8V 视作仅 USB 供电不误报低电；低于 3.70V 连续 2 次触发红灯慢闪，回升至 3.80V 解除。',
+    extend: '可在 led_timer_cb() 添加更多指示灯优先级动画（如配网绿灯呼吸）。',
+    note: '蓝灯双闪（红外发射）优先级高于红灯慢闪（低电量），确保每次遥控都有明确视觉反馈。'
+  }
+};
+
+function selectArchNode(id) {
+  const info = ARCH_INFO[id];
+  if (!info) return;
+  document.getElementById('adTitle').textContent = info.title;
+  document.getElementById('adBadge').textContent = info.badge;
+  document.getElementById('adPath').textContent = info.path;
+  document.getElementById('adDesc').textContent = info.desc;
+  document.getElementById('adConstraint').textContent = info.constraint;
+  document.getElementById('adExtend').textContent = info.extend;
+  document.getElementById('adNote').textContent = info.note;
+
+  const connected = new Set([id]);
+  document.querySelectorAll('.arch-edge').forEach(e => {
+    const match = e.dataset.from === id || e.dataset.to === id;
+    e.classList.toggle('active', match);
+    if (match) { connected.add(e.dataset.from); connected.add(e.dataset.to); }
+  });
+  document.querySelectorAll('.arch-node').forEach(n => {
+    const nid = n.dataset.id;
+    n.classList.toggle('active', nid === id);
+    n.classList.toggle('dim', !connected.has(nid));
+  });
+}
+document.querySelectorAll('.arch-node').forEach(n => {
+  n.addEventListener('click', () => selectArchNode(n.dataset.id));
+});
+selectArchNode('acm');
+
+// ------------------ Tab 2: Battery & BOOT FSM ------------------
+let batLowConfirm = 0;
+let batIsLow = false;
+let ledMode = 'off';
+
+function setVbat(mv) {
+  document.getElementById('vbatSlider').value = mv;
+  updateBatterySim(false);
+}
+
+function sampleBatteryTick() {
+  updateBatterySim(true);
+}
+
+function updateBatterySim(commitSample) {
+  const mv = parseInt(document.getElementById('vbatSlider').value, 10);
+  const adcV = mv / 3000;
+  const headV = (mv - 3300) / 1000;
+  document.getElementById('vbatLabel').textContent = (mv / 1000).toFixed(2) + ' V';
+  document.getElementById('batAdcV').textContent = adcV.toFixed(2) + ' V';
+  document.getElementById('batHeadroom').textContent = (headV >= 0 ? '+' : '') + headV.toFixed(2) + ' V';
+  document.getElementById('lcdBat').textContent = mv < 2800 ? 'USB' : (mv / 1000).toFixed(2) + 'V';
+
+  if (commitSample) {
+    if (mv < 2800) {
+      batLowConfirm = 0; batIsLow = false;
+    } else if (!batIsLow) {
+      if (mv <= 3700) {
+        batLowConfirm++;
+        if (batLowConfirm >= 2) batIsLow = true;
+      } else {
+        batLowConfirm = 0;
+      }
+    } else {
+      if (mv >= 3800) {
+        batIsLow = false; batLowConfirm = 0;
+      }
+    }
+  }
+
+  document.getElementById('batDebounce').textContent = `${Math.min(batLowConfirm, 2)} / 2`;
+  const stEl = document.getElementById('batState');
+  const exEl = document.getElementById('batExplain');
+  if (mv < 2800) {
+    stEl.textContent = 'USB ONLY'; stEl.style.color = 'var(--cobalt)';
+    exEl.textContent = '检测到 Vbat < 2.80V，固件判定未接入锂电池（仅 USB 供电），不会误报低电量。';
+    if (ledMode !== 'blue') setLed('off');
+  } else if (batIsLow) {
+    stEl.textContent = 'LOW BAT!'; stEl.style.color = 'var(--ember)';
+    exEl.textContent = '已触发低电量告警（WS2812B 每 2s 红灯慢闪）。电压需回升至 ≥ 3.80V（+100mV 滞回）才会解除，防止负载波动导致指示灯频闪。';
+    if (ledMode !== 'blue') setLed('red');
+  } else if (mv <= 3700) {
+    stEl.textContent = 'CONFIRMING'; stEl.style.color = 'var(--orange)';
+    exEl.textContent = `电压 ≤ 3.70V，再点击 ${2 - batLowConfirm} 次“模拟采样一次”即会触发低电量红灯慢闪。`;
+    if (ledMode !== 'blue') setLed('off');
+  } else {
+    stEl.textContent = 'NORMAL'; stEl.style.color = 'var(--teal)';
+    exEl.textContent = `当前余量 ${(headV * 1000).toFixed(0)} mV，高于 ME6217C33M5G 压差（180 mV @ 300 mA）并留有 Wi-Fi 发射峰值缓冲。`;
+    if (ledMode !== 'blue') setLed('off');
+  }
+}
+
+function setLed(m) {
+  ledMode = m;
+  const orb = document.getElementById('ledOrb');
+  const txt = document.getElementById('ledText');
+  orb.className = 'led-orb' + (m === 'blue' ? ' blue' : m === 'red' ? ' red' : '');
+  txt.textContent = m === 'blue' ? 'BLUE (IR TX)' : m === 'red' ? 'RED (LOW)' : 'OFF';
+}
+
+const focusItems = ['none', 'power', 'temp', 'mode', 'fan', 'swing', 'proto'];
+const lcdState = { power: true, temp: 25, mode: 1, fan: 0, swing: 0, proto: 0, focus: 0, sleeping: false };
+const modes = ['auto', 'cool', 'dry', 'fan', 'heat'];
+const fans = ['auto', 'low', 'medium', 'high'];
+const swings = ['off', 'auto', 'up', 'mid_up', 'middle', 'mid_down', 'down'];
+const protos = ['gree_yaw1f', 'gree_ybofb'];
+
+function simBtn(act) {
+  if (act === 'sleep') {
+    lcdState.sleeping = true;
+    lcdState.focus = 0;
+    renderLcd('屏幕已自动息屏（背光 GPIO46 = LOW），按任意键先唤醒');
+    return;
+  }
+  if (lcdState.sleeping) {
+    lcdState.sleeping = false;
+    renderLcd('首次按键仅唤醒屏幕，未触发菜单或红外发射');
+    return;
+  }
+  if (act === 'single') {
+    lcdState.focus = lcdState.focus === 0 ? 1 : ((lcdState.focus % 6) + 1);
+    renderLcd(`单击：聚焦到 ${focusItems[lcdState.focus].toUpperCase()}`);
+  } else if (act === 'double') {
+    lcdState.focus = lcdState.focus <= 1 ? 6 : lcdState.focus - 1;
+    renderLcd(`双击：回退聚焦到 ${focusItems[lcdState.focus].toUpperCase()}`);
+  } else if (act === 'long') {
+    if (lcdState.focus === 0) lcdState.focus = 1;
+    const f = focusItems[lcdState.focus];
+    if (f === 'power') lcdState.power = !lcdState.power;
+    else if (f === 'temp') lcdState.temp = lcdState.temp >= 30 ? 16 : lcdState.temp + 1;
+    else if (f === 'mode') lcdState.mode = (lcdState.mode + 1) % modes.length;
+    else if (f === 'fan') lcdState.fan = (lcdState.fan + 1) % fans.length;
+    else if (f === 'swing') lcdState.swing = (lcdState.swing + 1) % swings.length;
+    else if (f === 'proto') lcdState.proto = (lcdState.proto + 1) % protos.length;
+    setLed('blue');
+    setTimeout(() => setLed(batIsLow ? 'red' : 'off'), 450);
+    renderLcd(`长按：已应用 ${f.toUpperCase()} 并发射 38kHz 红外（蓝灯双闪）`);
+  }
+}
+
+function renderLcd(msg) {
+  document.getElementById('lcdMock').classList.toggle('sleeping', lcdState.sleeping);
+  document.getElementById('val-power').textContent = lcdState.power ? 'ON' : 'OFF';
+  document.getElementById('val-power').style.color = lcdState.power ? '#3fb950' : '#8b949e';
+  document.getElementById('val-temp').textContent = lcdState.temp + '°C';
+  document.getElementById('val-mode').textContent = modes[lcdState.mode];
+  document.getElementById('val-fan').textContent = fans[lcdState.fan];
+  document.getElementById('val-swing').textContent = swings[lcdState.swing];
+  document.getElementById('val-proto').textContent = protos[lcdState.proto];
+  focusItems.slice(1).forEach((name, idx) => {
+    document.getElementById('cell-' + name).classList.toggle('focus', lcdState.focus === idx + 1);
+  });
+  document.getElementById('lcdFooter').textContent = msg;
+}
+
+// ------------------ Tab 3: Gree IR Codec & Oscilloscope ------------------
+let irView = 'full';
+let prevGreeBytes = null;
+let currentPulses = [];
+let currentBytes = [];
+
+const GREE_BYTE_LABELS = [
+  'Mode/Pwr/Fan', 'Temp-16', 'Turbo/Light/ModA', 'Magic 0x50',
+  'SwingV/SwingH', 'Magic 0x20', 'Reserved 0x00', 'Econo/Checksum'
+];
+
+function setIrView(v) {
+  irView = v;
+  document.getElementById('viewFull').classList.toggle('active', v === 'full');
+  document.getElementById('viewZoom').classList.toggle('active', v === 'zoom');
+  drawIrScope();
+}
+
+function greeCalcChecksum(b) {
+  let sum = 10;
+  for (let i = 0; i < 4; i++) sum += (b[i] & 0x0F);
+  for (let i = 4; i < 7; i++) sum += ((b[i] >> 4) & 0x0F);
+  return sum & 0x0F;
+}
+
+function renderIrLab() {
+  const power = document.getElementById('irPower').value === '1';
+  const modeStr = document.getElementById('irMode').value;
+  const modeMap = { auto: 0, cool: 1, dry: 2, fan: 3, heat: 4 };
+  const fanMap = { auto: 0, low: 1, medium: 2, high: 3 };
+  const svMap = { off: 0, auto: 1, up: 2, mid_up: 3, middle: 4, mid_down: 5, down: 6 };
+  const temp = Math.max(16, Math.min(30, parseInt(document.getElementById('irTemp').value || '25', 10)));
+  const fanVal = modeStr === 'dry' ? 1 : fanMap[document.getElementById('irFan').value];
+  const svStr = document.getElementById('irSwingV').value;
+  const shVal = parseInt(document.getElementById('irSwingH').value, 10);
+  const modelA = parseInt(document.getElementById('irModel').value, 10);
+  const light = parseInt(document.getElementById('irLight').value, 10);
+  const econo = parseInt(document.getElementById('irEcono').value, 10);
+  const swingAuto = (svStr === 'auto' || shVal === 1) ? 1 : 0;
+
+  const raw = new Array(8).fill(0);
+  raw[0] = (modeMap[modeStr] & 7) | ((power ? 1 : 0) << 3) | ((fanVal & 3) << 4) | (swingAuto << 6);
+  raw[1] = (temp - 16) & 0x0F;
+  raw[2] = (light << 5) | (modelA << 6);
+  raw[3] = 0x50;
+  raw[4] = (svMap[svStr] & 0x0F) | ((shVal & 7) << 4);
+  raw[5] = 0x20;
+  raw[6] = 0x00;
+  raw[7] = (econo << 2);
+  const chk = greeCalcChecksum(raw);
+  raw[7] |= (chk << 4);
+
+  // Build exact 70 pulse pairs
+  const pulses = [{ m: 9000, s: 4500, label: 'HDR', kind: 'hdr' }];
+  for (let i = 0; i < 4; i++) {
+    for (let bit = 0; bit < 8; bit++) {
+      const b = (raw[i] >> bit) & 1;
+      pulses.push({ m: 620, s: b ? 1600 : 540, label: `B${i}.${bit}=${b}`, kind: b ? 'b1' : 'b0' });
+    }
+  }
+  [0, 1, 0].forEach((b, k) => pulses.push({ m: 620, s: b ? 1600 : 540, label: `F${k}=${b}`, kind: 'ftr' }));
+  pulses.push({ m: 620, s: 19980, label: 'GAP', kind: 'gap' });
+  for (let i = 4; i < 8; i++) {
+    for (let bit = 0; bit < 8; bit++) {
+      const b = (raw[i] >> bit) & 1;
+      pulses.push({ m: 620, s: b ? 1600 : 540, label: `B${i}.${bit}=${b}`, kind: b ? 'b1' : 'b0' });
+    }
+  }
+  pulses.push({ m: 620, s: 0, label: 'STOP', kind: 'stop' });
+
+  currentPulses = pulses;
+  currentBytes = raw;
+  document.getElementById('irProtoBadge').textContent = `${modelA ? 'gree_yaw1f' : 'gree_ybofb'} (${pulses.length} pulses)`;
+
+  const strip = document.getElementById('greeBytes');
+  strip.innerHTML = raw.map((val, idx) => {
+    const changed = prevGreeBytes && prevGreeBytes[idx] !== val;
+    return `<div class="byte-box ${changed ? 'changed' : ''}">
+      <div class="bn">Byte ${idx}</div>
+      <div class="bh">0x${val.toString(16).toUpperCase().padStart(2, '0')}</div>
+      <div class="bb">${val.toString(2).padStart(8, '0')}</div>
+      <div class="bd">${GREE_BYTE_LABELS[idx]}</div>
+    </div>`;
+  }).join('');
+
+  const loTerms = [0,1,2,3].map(i => `0x${(raw[i] & 0x0F).toString(16).toUpperCase()}`).join(' + ');
+  const hiTerms = [4,5,6].map(i => `0x${((raw[i] >> 4) & 0x0F).toString(16).toUpperCase()}`).join(' + ');
+  document.getElementById('greeChecksumBox').textContent =
+    `Checksum = (10 + [${loTerms}] + [${hiTerms}]) & 0xF = 0x${chk.toString(16).toUpperCase()}  →  写入 Byte 7 高 4 位 (0x${raw[7].toString(16).toUpperCase().padStart(2,'0')})`;
+
+  prevGreeBytes = raw.slice();
+  drawIrScope();
+}
+
+function drawIrScope() {
+  const canvas = document.getElementById('irCanvas');
+  if (!canvas || !currentPulses.length) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#0d1016';
+  ctx.fillRect(0, 0, W, H);
+
+  const showCarrier = document.getElementById('chkCarrier').checked;
+  const showRx = document.getElementById('chkRxInv').checked;
+
+  const list = irView === 'zoom' ? currentPulses.slice(0, 10) : currentPulses;
+  const totalUs = list.reduce((acc, p) => acc + p.m + p.s, 0);
+  const padL = 56, padR = 16, usableW = W - padL - padR;
+
+  // Grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 10; i++) {
+    const x = padL + usableW * i / 10;
+    ctx.beginPath(); ctx.moveTo(x, 12); ctx.lineTo(x, H - 22); ctx.stroke();
+    ctx.fillStyle = '#7d8590'; ctx.font = '10px monospace';
+    ctx.fillText(((totalUs * i / 10) / 1000).toFixed(1) + 'ms', x - 14, H - 7);
+  }
+
+  // Labels
+  ctx.fillStyle = '#60a5fa'; ctx.font = 'bold 11px monospace';
+  ctx.fillText('TX', 14, showRx ? 58 : 108);
+  ctx.fillText('GPIO4', 10, showRx ? 73 : 123);
+  if (showRx) {
+    ctx.fillStyle = '#2dd4bf';
+    ctx.fillText('RX', 14, 148);
+    ctx.fillText('GPIO5', 10, 163);
+  }
+
+  const txHi = showRx ? 32 : 52, txLo = showRx ? 94 : 152;
+  const rxHi = 122, rxLo = 180;
+
+  let t = 0;
+  const xOf = us => padL + (us / totalUs) * usableW;
+
+  // TX line
+  ctx.strokeStyle = '#60a5fa';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), txLo);
+  list.forEach(p => {
+    const x0 = xOf(t), x1 = xOf(t + p.m), x2 = xOf(t + p.m + p.s);
+    if (showCarrier && x1 - x0 > 3) {
+      // Draw carrier shading
+      ctx.fillStyle = 'rgba(96, 165, 250, 0.25)';
+      ctx.fillRect(x0, txHi, x1 - x0, txLo - txHi);
+      for (let cx = x0; cx < x1; cx += 2.5) {
+        ctx.fillStyle = '#60a5fa';
+        ctx.fillRect(cx, txHi, 1, txLo - txHi);
+      }
+    }
+    ctx.lineTo(x0, txHi); ctx.lineTo(x1, txHi); ctx.lineTo(x1, txLo); ctx.lineTo(x2, txLo);
+    t += p.m + p.s;
+  });
+  ctx.stroke();
+
+  // RX inverted line
+  if (showRx) {
+    t = 0;
+    ctx.strokeStyle = '#2dd4bf';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(xOf(0), rxHi);
+    list.forEach(p => {
+      const x0 = xOf(t), x1 = xOf(t + p.m), x2 = xOf(t + p.m + p.s);
+      ctx.lineTo(x0, rxLo); ctx.lineTo(x1, rxLo); ctx.lineTo(x1, rxHi); ctx.lineTo(x2, rxHi);
+      t += p.m + p.s;
+    });
+    ctx.stroke();
+  }
+
+  // Highlight header & gap tags
+  t = 0;
+  list.forEach(p => {
+    const x0 = xOf(t);
+    if (p.kind === 'hdr' || p.kind === 'gap' || irView === 'zoom') {
+      ctx.fillStyle = p.kind === 'gap' ? '#fb923c' : p.kind === 'hdr' ? '#fbbf24' : '#9ca3af';
+      ctx.font = '10px monospace';
+      ctx.fillText(p.label, x0 + 2, 20);
+    }
+    t += p.m + p.s;
+  });
+
+  canvas._meta = { list, totalUs, padL, usableW };
+}
+
+document.getElementById('irCanvas').addEventListener('mousemove', e => {
+  const c = e.currentTarget, m = c._meta;
+  if (!m) return;
+  const rect = c.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (c.width / rect.width);
+  const us = ((sx - m.padL) / m.usableW) * m.totalUs;
+  if (us < 0 || us > m.totalUs) return;
+  let acc = 0;
+  for (let i = 0; i < m.list.length; i++) {
+    const p = m.list[i];
+    if (us <= acc + p.m + p.s) {
+      document.getElementById('irHoverReadout').textContent =
+        `#${i} ${p.label} | mark=${p.m}µs space=${p.s}µs`;
+      break;
+    }
+    acc += p.m + p.s;
+  }
+});
+
+// ------------------ Tab 4: MQTT Simulator ------------------
+let mqSeq = 101;
+let mqDedup = [];
+let mqTarget = { power: false, mode: 'cool', temperature: 26, fan_speed: 'auto', swing_v: 'off', swing_h: false, turbo: false, sleep: false, light: true };
+
+function nextCmdId() {
+  mqSeq++;
+  document.getElementById('mqCmdId').value = `cmd-${mqSeq}`;
+  previewMqttCmd();
+}
+
+function clearDedup() {
+  mqDedup = [];
+  document.getElementById('mqDedupBadge').textContent = '去重槽 0 / 4';
+}
+
+function buildMqttPayload() {
+  const p = {};
+  const id = document.getElementById('mqCmdId').value.trim();
+  if (id) p.command_id = id;
+  if (document.getElementById('mqExpired').checked) p.expires_at = 1700000100;
+  if (document.getElementById('mc_power').checked) p.power = document.getElementById('mv_power').value === 'true';
+  if (document.getElementById('mc_mode').checked) p.mode = document.getElementById('mv_mode').value;
+  if (document.getElementById('mc_temp').checked) p.temperature = parseInt(document.getElementById('mv_temp').value || '25', 10);
+  if (document.getElementById('mc_fan').checked) p.fan_speed = document.getElementById('mv_fan').value;
+  if (document.getElementById('mc_swingv').checked) p.swing_v = document.getElementById('mv_swingv').value;
+  if (document.getElementById('mc_light').checked) p.light = document.getElementById('mv_light').value === 'true';
+  return p;
+}
+
+function previewMqttCmd() {
+  const payload = buildMqttPayload();
+  const compact = JSON.stringify(payload);
+  document.getElementById('mqCmdJson').textContent = JSON.stringify(payload, null, 2);
+  document.getElementById('mqCliOut').textContent =
+    `mosquitto_pub -h 192.168.1.10 -p 1883 -u <user> -P <pass> -t "home/ac/cmd" -m '${compact}'`;
+}
+
+['mqCmdId','mqExpired','mc_power','mv_power','mc_mode','mv_mode','mc_temp','mv_temp','mc_fan','mv_fan','mc_swingv','mv_swingv','mc_light','mv_light'].forEach(id => {
+  document.getElementById(id).addEventListener('change', previewMqttCmd);
+  document.getElementById(id).addEventListener('input', previewMqttCmd);
+});
+
+function sendSimMqtt() {
+  const p = buildMqttPayload();
+  const synced = document.getElementById('mqTimeSynced').checked;
+  const now = Math.floor(Date.now() / 1000);
+  const controlKeys = ['power','mode','temperature','fan_speed','swing_v','light'];
+  const hasControl = controlKeys.some(k => k in p);
+
+  let status = 'ok', err = '';
+  if (p.command_id && mqDedup.includes(p.command_id)) {
+    status = 'duplicate'; err = 'duplicate_command_id';
+  } else if (p.expires_at > 0 && !synced) {
+    status = 'expired'; err = 'clock_not_synced';
+  } else if (p.expires_at > 0 && now > p.expires_at) {
+    status = 'expired'; err = 'command_expired';
+  } else if (!hasControl) {
+    status = 'invalid'; err = 'no_control_fields';
+  } else if ('temperature' in p && (p.temperature < 16 || p.temperature > 30)) {
+    status = 'invalid'; err = 'temp_out_of_range_16_30';
+  } else {
+    controlKeys.forEach(k => { if (k in p) mqTarget[k] = p[k]; });
+    if (p.command_id) {
+      mqDedup.push(p.command_id);
+      if (mqDedup.length > 4) mqDedup.shift();
+    }
+  }
+
+  document.getElementById('mqDedupBadge').textContent = `去重槽 ${mqDedup.length} / 4`;
+  document.getElementById('mqAckOut').textContent = JSON.stringify({
+    command_id: p.command_id || '', status, error: err, timestamp: synced ? now : 0
+  }, null, 2);
+  document.getElementById('mqStateOut').textContent = JSON.stringify({
+    target_state: mqTarget,
+    command_state: status === 'ok' ? 'sent' : 'failed',
+    observed_state: 'unknown',
+    confidence: 0,
+    protocol: 'gree_yaw1f',
+    last_command_id: p.command_id || '',
+    reset_reason: 'poweron',
+    uptime_s: 142,
+    timestamp: synced ? now : 0
+  }, null, 2);
+}
+
+// ------------------ Tab 5: CI/CD Pipeline ------------------
+const CI_DATA = {
+  trigger: {
+    title: '1. 触发规则（on:）',
+    desc: '只有修改 host_app/** 或 workflow 本身时才会自动触发编译，改 ESP32 固件不会浪费云端构建时长；同时支持手动点击 Run workflow 和发布 Release 时触发。',
+    tip: 'YAML 语法提示：用 2 个空格缩进，冒号后必须加空格，`${{ ... }}` 是 GitHub Actions 表达式。',
+    yaml: `on:
+  push:
+    paths:
+      - "host_app/**"
+      - ".github/workflows/build-host-app.yml"
+  release:
+    types: [published]
+  workflow_dispatch:`
+  },
+  test: {
+    title: '2. Unit Tests（前置门禁）',
+    desc: '先在最便宜、启动最快的 ubuntu-latest 云主机上运行 16 项纯 Python 单元测试，确保解码与串口流解析无回归后再启动昂贵的 Windows/macOS 构建。',
+    tip: '因为 ir_analyzer.py 和 serial_parser.py 不依赖 PySide6/pyserial，测试只需 4 秒就能跑完。',
+    yaml: `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python3 -m unittest discover -s host_app/tests -v`
+  },
+  matrix: {
+    title: '3. Matrix 三端并行打包',
+    desc: 'PyInstaller 不支持跨操作系统交叉编译，因此通过 strategy.matrix 同时租用 3 台对应系统的官方云主机，各自用 ac_studio.spec 打包原生可执行文件。',
+    tip: '高峰期 macos-15 (arm64) 免费池可能排队超过 15 分钟被取消，只需点击 Re-run failed jobs 单独重试即可。',
+    yaml: `strategy:
+  fail-fast: false
+  matrix:
+    include:
+      - os: windows-latest
+        artifact_name: AC-Assistant-Studio-Windows-x64
+      - os: macos-15
+        artifact_name: AC-Assistant-Studio-macOS-arm64
+      - os: macos-15-intel
+        artifact_name: AC-Assistant-Studio-macOS-x64`
+  },
+  artifact: {
+    title: '4. Artifacts 产物归档',
+    desc: '每个任务打包完成后把 .exe / .app 压成 .zip 并上传到当前 Run 的 Artifacts 区域，默认保存 30 天。重跑失败任务时，GitHub 按 Attempt #1 / #2 分页展示。',
+    tip: '在本仓库的 Run 页面右上角切换 Latest #2 / Attempt #1 即可看到全部 3 个平台的压缩包。',
+    yaml: `- name: Upload build artifact
+  uses: actions/upload-artifact@v4
+  with:
+    name: \${{ matrix.artifact_name }}
+    path: \${{ matrix.artifact_name }}.zip
+    retention-days: 30`
+  },
+  release: {
+    title: '5. Release 自动挂载附件',
+    desc: '当你在 GitHub 上创建并发布一个 Release（例如 v1.0.0）时，attach-release 任务会把 3 个平台的 zip 包自动上传为 Release Assets，免登录直接下载。',
+    tip: '也可以从 Artifacts 手动下载 3 个 zip，直接拖进 Draft a new release 页面的附件框里。',
+    yaml: `attach-release:
+  if: github.event_name == 'release'
+  needs: build
+  permissions: { contents: write }
+  steps:
+    - uses: actions/download-artifact@v4
+    - run: gh release upload "\${{ github.event.release.tag_name }}" release_assets/*.zip --clobber`
+  }
+};
+
+function selectCi(id) {
+  const d = CI_DATA[id];
+  document.getElementById('ciTitle').textContent = d.title;
+  document.getElementById('ciDesc').textContent = d.desc;
+  document.getElementById('ciTip').textContent = d.tip;
+  document.getElementById('ciYaml').textContent = d.yaml;
+  document.querySelectorAll('.pipe-stage').forEach(s => s.classList.toggle('active', s.dataset.ci === id));
+}
+
+// ------------------ Tab 6: Quiz ------------------
+const QUIZ = [
+  {
+    q: '1. 为什么固件默认把锂电池低电量阈值设为 3.70 V，而不是 2.50 V？',
+    opts: ['ME6217C33M5G 有压差且 Wi-Fi 瞬时电流大，需保证余量', 'ESP32-S3 ADC 最高只能测到 3.70 V', '锂电池低于 3.70 V 就会物理爆炸', '为了提高 LCD 屏幕亮度'],
+    ans: 0,
+    why: '原理图稳压芯片 ME6217C33M5G 压差约 180mV@300mA，Wi-Fi 发射瞬间电流更大；留足 3.70V 阈值与 100mV 滞回可避免欠压复位（brownout）。'
+  },
+  {
+    q: '2. 上位机打开 ESP32-S3 原生 USB Serial/JTAG 串口前为什么要先设 dtr=False, rts=False？',
+    opts: ['把波特率提高到 921600', '避免连接时误触发 ESP32-S3 复位或进入下载模式', '开启 38 kHz 红外载波', '加快 JSON 序列化速度'],
+    ans: 1,
+    why: 'ESP32-S3 的自动下载电路依赖 DTR/RTS 组合电平；打开串口前将两者置 False 可无扰连接并直接收发 CLI 命令。'
+  },
+  {
+    q: '3. 在 MQTT home/ac/cmd 中只发送 {"command_id":"c1","temperature":26} 会发生什么？',
+    opts: ['被固件拒绝，因为缺少 power 字段', '把空调关机并重置模式为 auto', '仅把目标温度改为 26°C，其他字段保持当前状态', '清空 NVS 中的 Wi-Fi 配置'],
+    ans: 2,
+    why: '固件采用 Partial-Patch（局部更新）设计，field_mask 只置位传入的字段，未传入字段沿用当前 target_state。'
+  },
+  {
+    q: '4. 2023 年购买的 MacBook Air (M2 芯片) 应该下载哪个 macOS 上位机版本？',
+    opts: ['AC-Assistant-Studio-Windows-x64.zip', 'AC-Assistant-Studio-macOS-arm64.zip', '必须自己重新编写固件', '只能用 Linux 版本'],
+    ans: 1,
+    why: 'M1/M2/M3/M4 属于 Apple Silicon (arm64) 架构，下载 arm64 版本可原生运行；若被 Gatekeeper 拦截可执行一次 xattr -cr。'
+  }
+];
+const quizAnswered = {};
+
+function renderQuiz() {
+  const box = document.getElementById('quizBox');
+  box.innerHTML = QUIZ.map((item, qi) => `
+    <div class="quiz-q">
+      <div style="font-weight:600;font-size:13px;">${item.q}</div>
+      <div class="quiz-opts">
+        ${item.opts.map((opt, oi) => `<button class="quiz-opt" id="q-${qi}-${oi}" onclick="answerQuiz(${qi},${oi})">${opt}</button>`).join('')}
+      </div>
+      <div class="quiz-explain" id="qe-${qi}"></div>
+    </div>
+  `).join('');
+}
+
+function answerQuiz(qi, oi) {
+  const item = QUIZ[qi];
+  quizAnswered[qi] = (oi === item.ans);
+  item.opts.forEach((_, idx) => {
+    const btn = document.getElementById(`q-${qi}-${idx}`);
+    btn.classList.remove('right', 'wrong');
+    if (idx === item.ans) btn.classList.add('right');
+    else if (idx === oi) btn.classList.add('wrong');
+  });
+  const ex = document.getElementById(`qe-${qi}`);
+  ex.textContent = (oi === item.ans ? '回答正确：' : '解析：') + item.why;
+  ex.classList.add('show');
+  const score = Object.values(quizAnswered).filter(Boolean).length;
+  document.getElementById('quizScore').textContent = `得分 ${score} / ${QUIZ.length}`;
+}
+
+// Initial boot
+updateBatterySim(false);
+renderLcd('空闲状态 — 30 秒无操作自动息屏');
+renderIrLab();
+previewMqttCmd();
+sendSimMqtt();
+selectCi('trigger');
+renderQuiz();
+</script>
+</body>
+</html>
