@@ -1,0 +1,116 @@
+name: Build Host App (Windows & macOS)
+
+on:
+  push:
+    paths:
+      - "host_app/**"
+      - ".github/workflows/build-host-app.yml"
+  pull_request:
+    paths:
+      - "host_app/**"
+      - ".github/workflows/build-host-app.yml"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run pure-Python unit tests
+        run: python3 -m unittest discover -s host_app/tests -v
+
+  build:
+    name: Build ${{ matrix.artifact_name }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: AC-Assistant-Studio-Windows-x64
+            platform_id: win-x64
+          - os: macos-15
+            artifact_name: AC-Assistant-Studio-macOS-arm64
+            platform_id: macos-arm64
+          - os: macos-15-intel
+            artifact_name: AC-Assistant-Studio-macOS-x64
+            platform_id: macos-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: host_app/requirements*.txt
+
+      - name: Install dependencies
+        working-directory: host_app
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run unit tests on target OS
+        working-directory: host_app
+        run: python -m unittest discover -s tests -v
+
+      - name: Package with PyInstaller
+        working-directory: host_app
+        run: pyinstaller --noconfirm --clean ac_studio.spec
+
+      - name: Archive Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "host_app/dist/AC-Assistant-Studio.exe" -DestinationPath "${{ matrix.artifact_name }}.zip" -Force
+
+      - name: Archive macOS .app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent "host_app/dist/AC-Assistant-Studio.app" "${{ matrix.artifact_name }}.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}.zip
+          retention-days: 30
+
+  attach-release:
+    name: Attach Binaries to Release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Upload archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" release_assets/*.zip --repo "${{ github.repository }}" --clobber

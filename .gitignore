@@ -15,6 +15,9 @@ Firmware/host_tests/build/
 __pycache__/
 *.pyc
 .venv/
+host_app/.venv/
+host_app/build/
+host_app/dist/
 .vscode/
 .idea/
 .DS_Store
