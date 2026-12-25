@@ -28,6 +28,9 @@
 #include "esp_wifi.h"
 #include "mqtt_client.h"
 #include "sdkconfig.h"
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#include "esp_crt_bundle.h"
+#endif
 
 #include "config_store.h"
 
@@ -191,9 +194,13 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base,
 
         case MQTT_EVENT_ERROR:
             if (event->error_handle != NULL) {
-                ESP_LOGE(TAG, "MQTT error type=%d, transport_errno=%d",
+                ESP_LOGE(TAG,
+                         "MQTT error type=%d, tls_esp_err=0x%x, tls_stack_err=0x%x, sock_errno=%d, connack=%d",
                          (int)event->error_handle->error_type,
-                         event->error_handle->esp_transport_sock_errno);
+                         (unsigned)event->error_handle->esp_tls_last_esp_err,
+                         (unsigned)event->error_handle->esp_tls_stack_err,
+                         event->error_handle->esp_transport_sock_errno,
+                         (int)event->error_handle->connect_return_code);
             }
             break;
 
@@ -233,6 +240,12 @@ static esp_err_t create_and_start_client(void)
             .address = {
                 .uri = s_cfg.broker_uri,
             },
+#if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+            /* Ignored for plain mqtt://; verifies public CA chains (e.g. EMQX Cloud) on mqtts:// */
+            .verification = {
+                .crt_bundle_attach = esp_crt_bundle_attach,
+            },
+#endif
         },
         .credentials = {
             .client_id = s_client_id,
