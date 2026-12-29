@@ -38,8 +38,10 @@ static const char *TAG = "lcd_driver";
 static esp_lcd_panel_io_handle_t s_io_handle = NULL;
 static esp_lcd_panel_handle_t s_panel_handle = NULL;
 static uint8_t s_bl_percent = 0;
+static bool s_bl_paused = false;
+static bool s_panel_sleeping = false;
 
-/* Configure LEDC PWM timer/channel for backlight dimming (initially OFF). */
+/* Configure LEDC PWM timer/channel for backlight dimming (initially OFF & paused). */
 static esp_err_t backlight_init(void)
 {
     ledc_timer_config_t timer_cfg = {
@@ -61,7 +63,10 @@ static esp_err_t backlight_init(void)
         .hpoint = 0,
     };
     ESP_RETURN_ON_ERROR(ledc_channel_config(&ch_cfg), TAG, "ledc_channel_config failed");
+    (void)ledc_stop(LCD_BL_LEDC_MODE, LCD_BL_LEDC_CHANNEL, 0);
+    (void)ledc_timer_pause(LCD_BL_LEDC_MODE, LCD_BL_LEDC_TIMER);
     s_bl_percent = 0;
+    s_bl_paused = true;
     return ESP_OK;
 }
 
@@ -121,6 +126,7 @@ esp_err_t lcd_driver_init(esp_lcd_panel_io_handle_t *out_io,
                         TAG, "panel set_gap failed");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel_handle, true),
                         TAG, "panel disp_on_off failed");
+    s_panel_sleeping = false;
 
     *out_io = s_io_handle;
     *out_panel = s_panel_handle;
@@ -135,6 +141,25 @@ esp_err_t lcd_driver_set_backlight(uint8_t percent)
     if (percent > 100U) {
         percent = 100U;
     }
+
+    if (percent == 0U) {
+        ESP_RETURN_ON_ERROR(ledc_stop(LCD_BL_LEDC_MODE, LCD_BL_LEDC_CHANNEL, 0),
+                            TAG, "ledc_stop failed");
+        if (!s_bl_paused) {
+            ESP_RETURN_ON_ERROR(ledc_timer_pause(LCD_BL_LEDC_MODE, LCD_BL_LEDC_TIMER),
+                                TAG, "ledc_timer_pause failed");
+            s_bl_paused = true;
+        }
+        s_bl_percent = 0;
+        return ESP_OK;
+    }
+
+    if (s_bl_paused) {
+        ESP_RETURN_ON_ERROR(ledc_timer_resume(LCD_BL_LEDC_MODE, LCD_BL_LEDC_TIMER),
+                            TAG, "ledc_timer_resume failed");
+        s_bl_paused = false;
+    }
+
     uint32_t duty = ((uint32_t)percent * LCD_BL_MAX_DUTY) / 100U;
     ESP_RETURN_ON_ERROR(ledc_set_duty(LCD_BL_LEDC_MODE, LCD_BL_LEDC_CHANNEL, duty),
                         TAG, "ledc_set_duty failed");
@@ -147,4 +172,43 @@ esp_err_t lcd_driver_set_backlight(uint8_t percent)
 uint8_t lcd_driver_get_backlight(void)
 {
     return s_bl_percent;
+}
+
+esp_err_t lcd_driver_set_sleep(bool sleep)
+{
+    if (s_panel_handle == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sleep == s_panel_sleeping) {
+        return ESP_OK;
+    }
+
+    if (sleep) {
+        (void)lcd_driver_set_backlight(0);
+        esp_err_t err = esp_lcd_panel_disp_on_off(s_panel_handle, false);
+        if (err == ESP_OK) {
+            err = esp_lcd_panel_disp_sleep(s_panel_handle, true);
+        }
+        if (err == ESP_OK) {
+            s_panel_sleeping = true;
+            ESP_LOGD(TAG, "ST7789V3 entered sleep mode (SLPIN)");
+        } else {
+            ESP_LOGW(TAG, "ST7789V3 sleep enter failed: %s", esp_err_to_name(err));
+        }
+        return err;
+    }
+
+    esp_err_t err = esp_lcd_panel_disp_sleep(s_panel_handle, false);
+    if (err == ESP_OK) {
+        /* ST7789V3 requires >= 5 ms after SLPOUT before DISPON; 20 ms gives clean margin. */
+        vTaskDelay(pdMS_TO_TICKS(20));
+        err = esp_lcd_panel_disp_on_off(s_panel_handle, true);
+    }
+    if (err == ESP_OK) {
+        s_panel_sleeping = false;
+        ESP_LOGD(TAG, "ST7789V3 exited sleep mode (SLPOUT)");
+    } else {
+        ESP_LOGW(TAG, "ST7789V3 sleep exit failed: %s", esp_err_to_name(err));
+    }
+    return err;
 }

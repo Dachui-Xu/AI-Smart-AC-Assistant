@@ -113,16 +113,11 @@ esp_err_t ir_tx_init(void)
         return err;
     }
 
-    err = rmt_enable(s_tx_chan);
-    if (err != ESP_OK) {
-        rmt_del_encoder(s_copy_encoder);
-        rmt_del_channel(s_tx_chan);
-        s_copy_encoder = NULL;
-        s_tx_chan = NULL;
-        return err;
-    }
-
-    ESP_LOGI(TAG, "IR TX initialized on GPIO%d (%u Hz, active-%s)",
+    /*
+     * Leave the RMT TX channel disabled until ir_tx_send_pulses() runs so the
+     * driver does not permanently hold an APB/Light-sleep PM lock while idle.
+     */
+    ESP_LOGI(TAG, "IR TX initialized on GPIO%d (%u Hz, active-%s, on-demand RMT enable)",
              (int)BOARD_IR_TX_GPIO, (unsigned)IR_TX_DEFAULT_CARRIER,
              CONFIG_AC_IR_TX_ACTIVE_HIGH ? "high" : "low");
     return ESP_OK;
@@ -149,13 +144,7 @@ esp_err_t ir_tx_send_pulses(const ir_pulse_t *pulses, size_t count,
     esp_err_t err = ESP_OK;
 
     if (carrier_hz != s_active_carrier_hz || fabsf(duty_cycle - s_active_duty) > 0.01f) {
-        err = rmt_disable(s_tx_chan);
-        if (err == ESP_OK) {
-            err = configure_carrier(carrier_hz, duty_cycle);
-        }
-        if (err == ESP_OK) {
-            err = rmt_enable(s_tx_chan);
-        }
+        err = configure_carrier(carrier_hz, duty_cycle);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Failed to update carrier to %u Hz: %s",
                      (unsigned)carrier_hz, esp_err_to_name(err));
@@ -179,10 +168,18 @@ esp_err_t ir_tx_send_pulses(const ir_pulse_t *pulses, size_t count,
         },
     };
 
-    err = rmt_transmit(s_tx_chan, s_copy_encoder, s_tx_symbols,
-                       count * sizeof(rmt_symbol_word_t), &tx_cfg);
+    /* rmt_enable() acquires the driver's PM lock for stable 38 kHz carrier timing. */
+    err = rmt_enable(s_tx_chan);
     if (err == ESP_OK) {
-        err = rmt_tx_wait_all_done(s_tx_chan, pdMS_TO_TICKS(IR_TX_WAIT_TIMEOUT_MS));
+        err = rmt_transmit(s_tx_chan, s_copy_encoder, s_tx_symbols,
+                           count * sizeof(rmt_symbol_word_t), &tx_cfg);
+        if (err == ESP_OK) {
+            err = rmt_tx_wait_all_done(s_tx_chan, pdMS_TO_TICKS(IR_TX_WAIT_TIMEOUT_MS));
+        }
+        esp_err_t dis_err = rmt_disable(s_tx_chan);
+        if (err == ESP_OK && dis_err != ESP_OK) {
+            err = dis_err;
+        }
     }
 
     if (err != ESP_OK) {

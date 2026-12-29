@@ -76,19 +76,45 @@ menu "AI Smart AC Assistant Configuration"
         config AC_BAT_SAMPLE_INTERVAL_SEC
             int "Battery voltage sample interval (seconds)"
             range 1 300
-            default 5
+            default 30
             help
                 Periodic ADC sampling interval for onboard battery divider on GPIO1.
 
         config AC_LOW_BATTERY_MV
             int "Low-battery warning threshold (millivolts)"
-            range 3400 3900
-            default 3700
+            range 3300 3900
+            default 3500
             help
                 Flash the onboard WS2812B LED red when a connected battery falls to
-                or below this voltage (after debounce confirmation). Default 3700 mV
-                accounts for ME6217C33M5G LDO dropout plus Wi-Fi TX peak sag above 3.3 V.
-                Clears with 100 mV hysteresis (default 3800 mV).
+                or below this voltage (after 2 consecutive low samples). Clears with
+                100 mV hysteresis (default 3600 mV). Note that ME6217C33M5G LDO
+                dropout plus Wi-Fi TX peak sag leaves little margin below 3.50 V.
+
+        config AC_RGB_LED_ORDER_RGB
+            bool "Onboard WS2812B LED uses RGB byte order"
+            default y
+            help
+                Waveshare ESP32-S3-LCD-1.47B mounts a WS2812B-0807 LED on GPIO38
+                that expects RGB byte order. Disable for classic GRB WS2812B LEDs.
+    endmenu
+
+    menu "Power Management"
+        config AC_ENABLE_AUTO_LIGHT_SLEEP
+            bool "Enable Automatic Light Sleep when idle"
+            default y
+            help
+                Allow ESP-IDF Tickless Idle + Automatic Light Sleep when on battery
+                power while maintaining Wi-Fi/MQTT connectivity via DTIM wakeup.
+                Automatically held off when a USB Serial/JTAG host is connected.
+
+        config AC_WIFI_LISTEN_INTERVAL
+            int "Wi-Fi DTIM listen interval (beacons)"
+            range 1 10
+            default 3
+            help
+                Number of AP beacon intervals (~102.4 ms each) to skip in
+                WIFI_PS_MAX_MODEM mode. Default 3 (~307 ms) balances low idle
+                current with responsive MQTT command delivery.
     endmenu
 
     menu "Network & MQTT Defaults (Local Dev Fallback Only)"
@@ -122,7 +148,7 @@ menu "AI Smart AC Assistant Configuration"
         config AC_TELEMETRY_INTERVAL_SEC
             int "Telemetry heartbeat interval (seconds, 0 to disable)"
             range 0 3600
-            default 60
+            default 300
     endmenu
 
 endmenu

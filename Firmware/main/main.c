@@ -19,6 +19,10 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
+#if CONFIG_PM_ENABLE
+#include "esp_pm.h"
+#endif
 
 #include "ac_manager.h"
 #include "cli_console.h"
@@ -63,6 +67,26 @@ static void on_battery_updated(uint32_t voltage_mv, bool low_battery, void *ctx)
 void app_main(void)
 {
     ESP_LOGI(TAG, "=== AI Smart AC Assistant (Phase 1) Booting ===");
+
+#if CONFIG_PM_ENABLE
+    esp_pm_config_t pm_cfg = {
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .min_freq_mhz = 40,
+#if CONFIG_AC_ENABLE_AUTO_LIGHT_SLEEP && CONFIG_FREERTOS_USE_TICKLESS_IDLE
+        .light_sleep_enable = true,
+#else
+        .light_sleep_enable = false,
+#endif
+    };
+    esp_err_t pm_err = esp_pm_configure(&pm_cfg);
+    if (pm_err == ESP_OK) {
+        ESP_LOGI(TAG, "Power management configured (CPU %d..%d MHz, auto_light_sleep=%s)",
+                 pm_cfg.min_freq_mhz, pm_cfg.max_freq_mhz,
+                 pm_cfg.light_sleep_enable ? "on" : "off");
+    } else {
+        ESP_LOGW(TAG, "esp_pm_configure failed: %s", esp_err_to_name(pm_err));
+    }
+#endif
 
     /* 1. Persistent configuration storage (unrecoverable if NVS fails). */
     ESP_ERROR_CHECK(config_store_init());

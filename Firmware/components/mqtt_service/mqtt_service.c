@@ -255,7 +255,7 @@ static esp_err_t create_and_start_client(void)
             },
         },
         .session = {
-            .keepalive = 60,
+            .keepalive = 120,
             .last_will = {
                 .topic = s_topic_availability,
                 .msg = "offline",

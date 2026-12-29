@@ -252,10 +252,11 @@ esp_err_t wifi_manager_init(void)
                         TAG, "register IP_EVENT failed");
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "set STA mode failed");
-    ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_MIN_MODEM), TAG, "set Wi-Fi PS failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_MAX_MODEM), TAG, "set Wi-Fi PS failed");
 
     s_initialized = true;
-    ESP_LOGI(TAG, "Wi-Fi manager initialized");
+    ESP_LOGI(TAG, "Wi-Fi manager initialized (PS=MAX_MODEM, listen_interval=%d)",
+             CONFIG_AC_WIFI_LISTEN_INTERVAL);
     return ESP_OK;
 }
 
@@ -279,6 +280,7 @@ static esp_err_t configure_sta_and_start(const wifi_credentials_t *creds)
     memcpy(wifi_cfg.sta.ssid, creds->ssid, ssid_len);
     size_t pass_len = strnlen(creds->password, sizeof(wifi_cfg.sta.password));
     memcpy(wifi_cfg.sta.password, creds->password, pass_len);
+    wifi_cfg.sta.listen_interval = CONFIG_AC_WIFI_LISTEN_INTERVAL;
     wifi_cfg.sta.threshold.authmode = (creds->password[0] != '\0')
                                       ? WIFI_AUTH_WPA2_PSK
                                       : WIFI_AUTH_OPEN;

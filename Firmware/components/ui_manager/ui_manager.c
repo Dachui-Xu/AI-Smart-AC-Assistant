@@ -34,10 +34,13 @@
 
 static const char *TAG = "ui_manager";
 
-#define UI_REFRESH_PERIOD_MS    100U    /* Max 10 Hz dashboard update cadence */
+#define UI_REFRESH_PERIOD_MS    100U    /* Max 10 Hz dashboard update cadence while awake */
 #define UI_DRAW_BUF_LINES       40U     /* Double-buffered DMA strip: 320 * 40 * 2 B = 25.6 KB x 2 */
+#define UI_TASK_MAX_SLEEP_MS    30000U  /* Long idle sleep cap so LVGL stays quiet during Light Sleep */
 
 static lv_display_t *s_disp = NULL;
+static lv_timer_t *s_ui_timer = NULL;
+static bool s_lvgl_stopped = false;     /* Guarded by lvgl_port_lock */
 static StaticSemaphore_t s_data_mutex_buf;
 static SemaphoreHandle_t s_data_mutex = NULL;
 
@@ -62,6 +65,29 @@ static lv_obj_t *s_lbl_swing = NULL;
 static lv_obj_t *s_lbl_obs = NULL;
 static lv_obj_t *s_lbl_footer = NULL;
 
+static void ui_wake_lvgl_if_stopped(void)
+{
+    if (s_disp == NULL) {
+        return;
+    }
+    if (lvgl_port_lock(100)) {
+        if (s_lvgl_stopped) {
+            (void)lcd_driver_set_sleep(false);
+            (void)lvgl_port_resume();
+            s_lvgl_stopped = false;
+        }
+        if (s_ui_timer != NULL) {
+            lv_timer_ready(s_ui_timer);
+        }
+        lv_obj_t *scr = lv_display_get_screen_active(s_disp);
+        if (scr != NULL) {
+            /* Triggers esp_lvgl_port display invalidate hook for immediate task wake. */
+            lv_obj_invalidate(scr);
+        }
+        lvgl_port_unlock();
+    }
+}
+
 static lv_color_t mode_accent_color(const ac_state_t *st)
 {
     if (!st->power) {
@@ -80,9 +106,14 @@ static lv_color_t mode_accent_color(const ac_state_t *st)
 static void render_snapshot(const system_state_snapshot_t *snap, ui_mode_t mode, uint8_t brightness)
 {
     if (mode == UI_MODE_IDLE) {
-        lcd_driver_set_backlight(0);
+        (void)lcd_driver_set_sleep(true);
+        if (!s_lvgl_stopped) {
+            (void)lvgl_port_stop();
+            s_lvgl_stopped = true;
+        }
         return;
     }
+    (void)lcd_driver_set_sleep(false);
     if (lcd_driver_get_backlight() == 0 && brightness > 0U) {
         lcd_driver_set_backlight(brightness);
     }
@@ -377,6 +408,7 @@ esp_err_t ui_manager_init(void)
     lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     lvgl_cfg.task_priority = 4;
     lvgl_cfg.task_stack = 6144;
+    lvgl_cfg.task_max_sleep_ms = UI_TASK_MAX_SLEEP_MS;
     ESP_RETURN_ON_ERROR(lvgl_port_init(&lvgl_cfg), TAG, "lvgl_port_init failed");
 
     const lvgl_port_display_cfg_t disp_cfg = {
@@ -422,7 +454,7 @@ esp_err_t ui_manager_init(void)
     if (lvgl_port_lock(1000)) {
         build_dashboard_ui(s_disp);
         render_snapshot(&init_snap, UI_MODE_DASHBOARD, 0);
-        lv_timer_create(ui_refresh_timer_cb, UI_REFRESH_PERIOD_MS, NULL);
+        s_ui_timer = lv_timer_create(ui_refresh_timer_cb, UI_REFRESH_PERIOD_MS, NULL);
         lvgl_port_unlock();
     }
 
@@ -449,13 +481,18 @@ void ui_manager_set_mode(ui_mode_t mode)
     if (s_data_mutex == NULL) {
         return;
     }
+    bool need_wake = false;
     if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        need_wake = (s_pending_mode == UI_MODE_IDLE && mode != UI_MODE_IDLE);
         s_pending_mode = mode;
         if (mode != UI_MODE_IDLE) {
             s_last_activity_us = esp_timer_get_time();
         }
         s_dirty = true;
         xSemaphoreGive(s_data_mutex);
+    }
+    if (need_wake) {
+        ui_wake_lvgl_if_stopped();
     }
 }
 
@@ -464,6 +501,7 @@ esp_err_t ui_manager_set_brightness(uint8_t percent)
     if (percent > 100U) {
         percent = 100U;
     }
+    bool need_wake = false;
     if (s_data_mutex != NULL) {
         if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
             s_saved_brightness = percent;
@@ -472,12 +510,16 @@ esp_err_t ui_manager_set_brightness(uint8_t percent)
                 if (s_pending_mode == UI_MODE_IDLE) {
                     s_pending_mode = UI_MODE_DASHBOARD;
                     s_dirty = true;
+                    need_wake = true;
                 }
             }
             xSemaphoreGive(s_data_mutex);
         }
     } else {
         s_saved_brightness = percent;
+    }
+    if (need_wake) {
+        ui_wake_lvgl_if_stopped();
     }
     return lcd_driver_set_backlight(percent);
 }
@@ -487,13 +529,18 @@ void ui_manager_notify_activity(void)
     if (s_data_mutex == NULL) {
         return;
     }
+    bool need_wake = false;
     if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
         s_last_activity_us = esp_timer_get_time();
         if (s_pending_mode == UI_MODE_IDLE) {
             s_pending_mode = UI_MODE_DASHBOARD;
             s_dirty = true;
+            need_wake = true;
         }
         xSemaphoreGive(s_data_mutex);
+    }
+    if (need_wake) {
+        ui_wake_lvgl_if_stopped();
     }
 }
 

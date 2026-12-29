@@ -1,6 +1,7 @@
 #ifndef LCD_DRIVER_H
 #define LCD_DRIVER_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -28,11 +29,19 @@ extern "C" {
 esp_err_t lcd_driver_init(esp_lcd_panel_io_handle_t *out_io,
                           esp_lcd_panel_handle_t *out_panel);
 
-/** Set PWM backlight brightness in percent (0 = off, 100 = full brightness). */
+/** Set PWM backlight brightness in percent (0 = off & LEDC paused, 100 = full brightness). */
 esp_err_t lcd_driver_set_backlight(uint8_t percent);
 
 /** Return the last configured backlight brightness percentage (0..100). */
 uint8_t lcd_driver_get_backlight(void);
+
+/**
+ * @brief Put the ST7789V3 controller into sleep mode (DISPOFF + SLPIN) or wake it (SLPOUT + DISPON).
+ *
+ * Internal GRAM contents are retained during SLPIN; caller must serialize SPI
+ * access against LVGL flushes (e.g., by holding lvgl_port_lock).
+ */
+esp_err_t lcd_driver_set_sleep(bool sleep);
 
 #ifdef __cplusplus
 }

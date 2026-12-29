@@ -1,6 +1,6 @@
 /**
  * @file device_hw.c
- * @brief Battery voltage ADC monitor (GPIO1) and WS2812B RMT status LED (GPIO38).
+ * @brief Battery voltage ADC monitor (GPIO1), WS2812B status LED (GPIO38), and USB PM lock.
  *
  * Battery sensing:
  *   - Waveshare ESP32-S3-LCD-1.47B uses a 200k / 100k resistive divider on GPIO1
@@ -8,13 +8,21 @@
  *   - Averages 8 oneshot samples with curve-fitting calibration (falls back to
  *     linear scaling if eFuse calibration is unavailable).
  *   - Flags low_battery when a connected battery (Vbat >= 2800 mV) stays at or
- *     below CONFIG_AC_LOW_BATTERY_MV (default 3700 mV for ME6217C33M5G dropout +
- *     Wi-Fi TX peak sag) for 2 consecutive samples; clears at threshold + 100 mV.
+ *     below CONFIG_AC_LOW_BATTERY_MV (default 3500 mV) for 2 consecutive samples;
+ *     clears at threshold + 100 mV.
  *
  * Status LED (WS2812B-0807 on GPIO38):
- *   - Uses ESP-IDF v6 esp_driver_rmt bytes encoder at 10 MHz (1 tick = 100 ns)
- *     to avoid pulling an extra managed component.
+ *   - Uses ESP-IDF v6 esp_driver_rmt bytes encoder at 10 MHz (1 tick = 100 ns).
+ *   - Enables RMT only for the ~35 us pixel transfer and immediately disables it
+ *     so the driver releases its internal PM lock between updates.
+ *   - Driven by an on-demand one-shot esp_timer (0 Hz when idle).
+ *   - Supports RGB (Waveshare WS2812B-0807) and GRB byte orders via Kconfig.
  *   - Blue double-blink on IR TX takes priority over low-battery red blinking.
+ *
+ * USB Serial/JTAG PM guard:
+ *   - Holds ESP_PM_NO_LIGHT_SLEEP while a USB host is connected (with 2-sample
+ *     disconnect debounce) so console/host-app sessions stay stable, and releases
+ *     the lock automatically when running on battery power.
  */
 
 #include "device_hw.h"
@@ -31,6 +39,10 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+#include "driver/usb_serial_jtag.h"
+#include "esp_pm.h"
+#endif
 
 #include "board_config.h"
 
@@ -52,8 +64,12 @@ static const char *TAG = "device_hw";
 #define WS2812_BLUE_LEVEL       50U
 #define WS2812_RED_LEVEL        40U
 
-#define LED_BLINK_TICK_MS       100U
-#define LED_LOW_BAT_PERIOD_TICKS 20U            /* Blink red every 2.0 s when battery is low */
+/* On-demand LED blink intervals (timer stays stopped when idle -> 0 Hz wakeups) */
+#define LED_IR_BLINK_STEP_MS    100U
+#define LED_LOW_BAT_ON_MS       200U
+#define LED_LOW_BAT_OFF_MS      1800U           /* 2.0 s cycle with only 2 wakeups instead of 20 */
+
+#define USB_DISCONNECT_CONFIRM  2U              /* Avoid dropping COM port on brief SOF jitter */
 
 static adc_oneshot_unit_handle_t s_adc_handle = NULL;
 static adc_cali_handle_t s_adc_cali = NULL;
@@ -76,8 +92,25 @@ static bool s_low_battery = false;
 
 /* LED state protected by s_led_mutex */
 static uint8_t s_ir_blink_steps = 0;
-static uint8_t s_low_bat_tick = 0;
+static bool s_low_bat_phase_on = false;
 static bool s_led_is_on = false;
+
+#if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+static StaticSemaphore_t s_usb_pm_mutex_buf;
+static SemaphoreHandle_t s_usb_pm_mutex = NULL;
+static esp_pm_lock_handle_t s_usb_pm_lock = NULL;
+static bool s_usb_pm_held = false;
+static uint8_t s_usb_disc_cnt = 0;
+#endif
+
+static void led_schedule_next_locked(uint32_t delay_ms)
+{
+    if (s_led_timer == NULL) {
+        return;
+    }
+    (void)esp_timer_stop(s_led_timer);
+    (void)esp_timer_start_once(s_led_timer, (uint64_t)delay_ms * 1000ULL);
+}
 
 static esp_err_t ws2812_write_rgb_locked(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -85,8 +118,14 @@ static esp_err_t ws2812_write_rgb_locked(uint8_t r, uint8_t g, uint8_t b)
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* WS2812B expects GRB byte order */
-    uint8_t grb[3] = { g, r, b };
+#if CONFIG_AC_RGB_LED_ORDER_RGB
+    /* Waveshare ESP32-S3-LCD-1.47B WS2812B-0807 uses RGB byte order */
+    uint8_t pixel[3] = { r, g, b };
+#else
+    /* Classic WS2812B uses GRB byte order */
+    uint8_t pixel[3] = { g, r, b };
+#endif
+
     rmt_transmit_config_t tx_cfg = {
         .loop_count = 0,
         .flags = {
@@ -95,11 +134,22 @@ static esp_err_t ws2812_write_rgb_locked(uint8_t r, uint8_t g, uint8_t b)
         },
     };
 
-    esp_err_t err = rmt_transmit(s_led_chan, s_led_encoder, grb, sizeof(grb), &tx_cfg);
+    /*
+     * Enable RMT only for the ~35 us transfer so the driver's internal PM lock
+     * is immediately released afterwards and does not block Automatic Light Sleep.
+     */
+    esp_err_t err = rmt_enable(s_led_chan);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    err = rmt_transmit(s_led_chan, s_led_encoder, pixel, sizeof(pixel), &tx_cfg);
     if (err == ESP_OK) {
         err = rmt_tx_wait_all_done(s_led_chan, pdMS_TO_TICKS(50));
     }
-    return err;
+
+    esp_err_t dis_err = rmt_disable(s_led_chan);
+    return (err != ESP_OK) ? err : dis_err;
 }
 
 static void led_timer_cb(void *arg)
@@ -110,6 +160,10 @@ static void led_timer_cb(void *arg)
     }
 
     if (xSemaphoreTake(s_led_mutex, pdMS_TO_TICKS(10)) != pdTRUE) {
+        /* Retry shortly so we never strand the LED turned on. */
+        if (s_led_timer != NULL) {
+            (void)esp_timer_start_once(s_led_timer, 50000ULL);
+        }
         return;
     }
 
@@ -119,27 +173,37 @@ static void led_timer_cb(void *arg)
         ws2812_write_rgb_locked(0, 0, on ? WS2812_BLUE_LEVEL : 0);
         s_led_is_on = on;
         s_ir_blink_steps--;
-        s_low_bat_tick = 0;
+        s_low_bat_phase_on = false;
+
+        if (s_ir_blink_steps > 0) {
+            led_schedule_next_locked(LED_IR_BLINK_STEP_MS);
+        } else if (s_low_battery) {
+            led_schedule_next_locked(LED_LOW_BAT_OFF_MS);
+        }
         xSemaphoreGive(s_led_mutex);
         return;
     }
 
-    /* Priority 2: periodic red flash when battery is low */
+    /* Priority 2: periodic red flash when battery is low (200 ms ON / 1800 ms OFF) */
     if (s_low_battery) {
-        if (s_low_bat_tick == 0) {
+        if (!s_low_bat_phase_on) {
             ws2812_write_rgb_locked(WS2812_RED_LEVEL, 0, 0);
             s_led_is_on = true;
-        } else if (s_low_bat_tick == 2) {
+            s_low_bat_phase_on = true;
+            led_schedule_next_locked(LED_LOW_BAT_ON_MS);
+        } else {
+            ws2812_write_rgb_locked(0, 0, 0);
+            s_led_is_on = false;
+            s_low_bat_phase_on = false;
+            led_schedule_next_locked(LED_LOW_BAT_OFF_MS);
+        }
+    } else {
+        if (s_led_is_on) {
             ws2812_write_rgb_locked(0, 0, 0);
             s_led_is_on = false;
         }
-        s_low_bat_tick = (uint8_t)((s_low_bat_tick + 1U) % LED_LOW_BAT_PERIOD_TICKS);
-    } else if (s_led_is_on) {
-        ws2812_write_rgb_locked(0, 0, 0);
-        s_led_is_on = false;
-        s_low_bat_tick = 0;
-    } else {
-        s_low_bat_tick = 0;
+        s_low_bat_phase_on = false;
+        /* Stay stopped when idle (0 Hz wakeups). */
     }
 
     xSemaphoreGive(s_led_mutex);
@@ -178,8 +242,9 @@ static esp_err_t init_battery_adc(void)
     }
 #endif
 
-    ESP_LOGI(TAG, "Battery ADC initialized on GPIO%d (ratio=%u, cali=%s)",
+    ESP_LOGI(TAG, "Battery ADC initialized on GPIO%d (ratio=%u, low=%umV, interval=%us, cali=%s)",
              (int)BOARD_BAT_ADC_GPIO, (unsigned)BAT_DIVIDER_RATIO,
+             (unsigned)CONFIG_AC_LOW_BATTERY_MV, (unsigned)CONFIG_AC_BAT_SAMPLE_INTERVAL_SEC,
              s_adc_cali_enabled ? "curve-fit" : "linear");
     return ESP_OK;
 }
@@ -229,7 +294,11 @@ static esp_err_t init_status_led(void)
         return err;
     }
 
-    err = rmt_enable(s_led_chan);
+    /* Ensure LED starts off and RMT channel returns to disabled state. */
+    xSemaphoreTake(s_led_mutex, portMAX_DELAY);
+    err = ws2812_write_rgb_locked(0, 0, 0);
+    s_led_is_on = false;
+    xSemaphoreGive(s_led_mutex);
     if (err != ESP_OK) {
         rmt_del_encoder(s_led_encoder);
         rmt_del_channel(s_led_chan);
@@ -238,23 +307,59 @@ static esp_err_t init_status_led(void)
         return err;
     }
 
-    /* Ensure LED starts turned off */
-    xSemaphoreTake(s_led_mutex, portMAX_DELAY);
-    ws2812_write_rgb_locked(0, 0, 0);
-    s_led_is_on = false;
-    xSemaphoreGive(s_led_mutex);
-
     esp_timer_create_args_t led_timer_args = {
         .callback = led_timer_cb,
         .name = "status_led",
     };
     ESP_RETURN_ON_ERROR(esp_timer_create(&led_timer_args, &s_led_timer),
                         TAG, "status_led timer create failed");
-    ESP_RETURN_ON_ERROR(esp_timer_start_periodic(s_led_timer, (uint64_t)LED_BLINK_TICK_MS * 1000ULL),
-                        TAG, "status_led timer start failed");
 
-    ESP_LOGI(TAG, "WS2812B status LED initialized on GPIO%d", (int)BOARD_RGB_LED_GPIO);
+    ESP_LOGI(TAG, "WS2812B status LED initialized on GPIO%d (order=%s, on-demand timer)",
+             (int)BOARD_RGB_LED_GPIO,
+#if CONFIG_AC_RGB_LED_ORDER_RGB
+             "RGB"
+#else
+             "GRB"
+#endif
+    );
     return ESP_OK;
+}
+
+void device_hw_update_usb_pm_lock(void)
+{
+#if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    if (s_usb_pm_lock == NULL || s_usb_pm_mutex == NULL) {
+        return;
+    }
+
+    if (xSemaphoreTake(s_usb_pm_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
+        return;
+    }
+
+    bool connected = usb_serial_jtag_is_connected();
+    if (connected) {
+        s_usb_disc_cnt = 0;
+        if (!s_usb_pm_held) {
+            if (esp_pm_lock_acquire(s_usb_pm_lock) == ESP_OK) {
+                s_usb_pm_held = true;
+                ESP_LOGI(TAG, "USB host connected: holding NO_LIGHT_SLEEP lock");
+            }
+        }
+    } else if (s_usb_pm_held) {
+        s_usb_disc_cnt++;
+        if (s_usb_disc_cnt >= USB_DISCONNECT_CONFIRM) {
+            if (esp_pm_lock_release(s_usb_pm_lock) == ESP_OK) {
+                s_usb_pm_held = false;
+                s_usb_disc_cnt = 0;
+                ESP_LOGI(TAG, "USB host disconnected: released NO_LIGHT_SLEEP lock");
+            }
+        }
+    } else {
+        s_usb_disc_cnt = 0;
+    }
+
+    xSemaphoreGive(s_usb_pm_mutex);
+#endif
 }
 
 uint32_t device_hw_read_battery_mv(void)
@@ -313,7 +418,19 @@ uint32_t device_hw_read_battery_mv(void)
     }
 
     if (s_led_mutex != NULL && xSemaphoreTake(s_led_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        bool state_changed = (s_low_battery != next_low);
         s_low_battery = next_low;
+        if (state_changed && s_ir_blink_steps == 0 && s_led_timer != NULL) {
+            if (next_low) {
+                s_low_bat_phase_on = false;
+                led_schedule_next_locked(10U);
+            } else if (s_led_is_on) {
+                led_schedule_next_locked(10U);
+            } else {
+                (void)esp_timer_stop(s_led_timer);
+                s_low_bat_phase_on = false;
+            }
+        }
         xSemaphoreGive(s_led_mutex);
     } else {
         s_low_battery = next_low;
@@ -336,24 +453,37 @@ uint32_t device_hw_read_battery_mv(void)
 static void battery_timer_cb(void *arg)
 {
     (void)arg;
+    device_hw_update_usb_pm_lock();
     (void)device_hw_read_battery_mv();
 }
 
 esp_err_t device_hw_init(void)
 {
+#if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    s_usb_pm_mutex = xSemaphoreCreateMutexStatic(&s_usb_pm_mutex_buf);
+    if (s_usb_pm_mutex != NULL) {
+        esp_err_t pm_err = esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_jtag", &s_usb_pm_lock);
+        if (pm_err != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to create USB PM lock: %s", esp_err_to_name(pm_err));
+        } else {
+            device_hw_update_usb_pm_lock();
+        }
+    }
+#endif
+
     esp_err_t adc_err = init_battery_adc();
     if (adc_err != ESP_OK) {
         ESP_LOGW(TAG, "Battery ADC init failed (%s); voltage display unavailable",
                  esp_err_to_name(adc_err));
-    } else {
-        esp_timer_create_args_t bat_timer_args = {
-            .callback = battery_timer_cb,
-            .name = "bat_mon",
-        };
-        if (esp_timer_create(&bat_timer_args, &s_bat_timer) == ESP_OK) {
-            esp_timer_start_periodic(s_bat_timer,
-                                     (uint64_t)CONFIG_AC_BAT_SAMPLE_INTERVAL_SEC * 1000000ULL);
-        }
+    }
+
+    esp_timer_create_args_t bat_timer_args = {
+        .callback = battery_timer_cb,
+        .name = "bat_mon",
+    };
+    if (esp_timer_create(&bat_timer_args, &s_bat_timer) == ESP_OK) {
+        esp_timer_start_periodic(s_bat_timer,
+                                 (uint64_t)CONFIG_AC_BAT_SAMPLE_INTERVAL_SEC * 1000000ULL);
     }
 
     esp_err_t led_err = init_status_led();
@@ -377,12 +507,13 @@ esp_err_t device_hw_register_battery_cb(device_hw_bat_cb_t cb, void *ctx)
 
 void device_hw_blink_ir_tx(void)
 {
-    if (s_led_mutex == NULL || s_led_chan == NULL) {
+    if (s_led_mutex == NULL || s_led_chan == NULL || s_led_timer == NULL) {
         return;
     }
     if (xSemaphoreTake(s_led_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-        /* 4 ticks: ON (100ms), OFF (100ms), ON (100ms), OFF (100ms) */
+        /* 4 steps: ON (100 ms), OFF (100 ms), ON (100 ms), OFF (100 ms) */
         s_ir_blink_steps = 4U;
+        led_schedule_next_locked(1U);
         xSemaphoreGive(s_led_mutex);
     }
 }

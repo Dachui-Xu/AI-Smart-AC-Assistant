@@ -49,6 +49,15 @@ uint32_t device_hw_read_battery_mv(void);
  */
 void device_hw_blink_ir_tx(void);
 
+/**
+ * @brief Update the USB Serial/JTAG Light-sleep holdoff lock based on host connection state.
+ *
+ * Holds ESP_PM_NO_LIGHT_SLEEP while a USB host is connected so the console and
+ * desktop host app never drop out; releases it on battery-only operation so
+ * Automatic Light Sleep can engage.
+ */
+void device_hw_update_usb_pm_lock(void);
+
 #ifdef __cplusplus
 }
 #endif

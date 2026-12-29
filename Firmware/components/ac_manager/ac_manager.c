@@ -6,9 +6,11 @@
  *   - All control mutations (MQTT commands, CLI commands, BOOT button presses,
  *     protocol switches, and raw IR slot replays) enter s_work_queue and execute
  *     strictly one-at-a-time inside ac_ctrl_task (priority 6).
- *   - Subscribes to the ESP Task Watchdog (TWDT) and wakes every 2 s to feed it.
- *   - Polls the onboard BOOT button (GPIO0) every 50 ms via esp_timer to provide
- *     a local emergency power toggle when Wi-Fi/MQTT is unavailable.
+ *   - Subscribes to the ESP Task Watchdog (TWDT) and wakes every 5 s to feed it.
+ *   - Onboard BOOT button (GPIO0) uses a GPIO_INTR_LOW_LEVEL interrupt + Light
+ *     Sleep GPIO wakeup (0 Hz polling while idle). A 50 ms gesture FSM timer
+ *     starts only on button press and stops as soon as the button and 5 s menu
+ *     focus return to idle.
  */
 
 #include "ac_manager.h"
@@ -25,6 +27,7 @@
 #include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 
@@ -38,11 +41,11 @@
 
 static const char *TAG = "ac_manager";
 
-#define AC_CMD_QUEUE_DEPTH      8       /* Pending command queue depth before backpressure */
+#define AC_CMD_QUEUE_DEPTH      12      /* Pending command + button event queue depth */
 #define AC_CTRL_TASK_STACK      4096
 #define AC_CTRL_TASK_PRIO       6       /* Higher than UI (4) and CLI (3) for responsive IR TX */
-#define AC_CTRL_WDT_POLL_MS     2000    /* Queue receive timeout to reset Task Watchdog (< 10 s WDT) */
-#define BTN_POLL_PERIOD_MS      50      /* Software debounce sampling interval for GPIO0 */
+#define AC_CTRL_WDT_POLL_MS     5000    /* Queue receive timeout to reset Task Watchdog (< 10 s WDT) */
+#define BTN_POLL_PERIOD_MS      50      /* Gesture FSM cadence while button/menu is active */
 #define BTN_LONG_PRESS_TICKS    12      /* 600 ms hold triggers item adjustment */
 #define BTN_LONG_REPEAT_TICKS   8       /* Repeat every 400 ms while holding TEMP */
 #define BTN_DOUBLE_CLICK_TICKS  7       /* 350 ms window after release to detect double-click */
@@ -52,6 +55,8 @@ typedef enum {
     WORK_TYPE_AC_CMD = 0,
     WORK_TYPE_SET_PROTOCOL,
     WORK_TYPE_SEND_RAW_SLOT,
+    WORK_TYPE_BTN_WAKE,
+    WORK_TYPE_BTN_TICK,
 } ac_work_type_t;
 
 typedef struct {
@@ -72,7 +77,8 @@ static const ac_protocol_adapter_t *s_adapter = NULL;
 static ac_cmd_dedup_cache_t s_dedup;
 static ir_pulse_t s_tx_pulse_buf[AC_IR_MAX_PULSES];
 
-/* Single-button FSM state for BOOT key (GPIO0, active LOW; accessed only in esp_timer task). */
+/* Single-button FSM state for BOOT key (GPIO0, active LOW; accessed only in ac_ctrl_task). */
+static bool s_btn_timer_active = false;
 static bool s_btn_pressed = false;
 static bool s_btn_wake_swallow = false;
 static bool s_btn_long_handled = false;
@@ -82,6 +88,47 @@ static bool s_btn_wait_double = false;
 static uint8_t s_btn_double_ticks = 0;
 static ac_focus_item_t s_btn_focus = AC_FOCUS_NONE;
 static uint16_t s_btn_idle_ticks = 0;
+
+/* Fallback flag set by ISR only if s_work_queue was momentarily full. */
+static volatile bool s_btn_wake_missed = false;
+
+static void handle_ac_command(const ac_command_t *cmd);
+static void handle_set_protocol(const char *protocol_name);
+
+static void boot_btn_isr_handler(void *arg)
+{
+    (void)arg;
+    /* Disable level-triggered IRQ immediately to prevent an interrupt storm while held LOW. */
+    gpio_intr_disable(BOARD_BOOT_BTN_GPIO);
+
+    ac_work_item_t item = {
+        .type = WORK_TYPE_BTN_WAKE,
+    };
+    BaseType_t high_prio_woken = pdFALSE;
+    if (s_work_queue != NULL) {
+        if (xQueueSendFromISR(s_work_queue, &item, &high_prio_woken) != pdTRUE) {
+            s_btn_wake_missed = true;
+        }
+    } else {
+        s_btn_wake_missed = true;
+    }
+
+    if (high_prio_woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static void boot_btn_timer_cb(void *arg)
+{
+    (void)arg;
+    if (s_work_queue == NULL) {
+        return;
+    }
+    ac_work_item_t item = {
+        .type = WORK_TYPE_BTN_TICK,
+    };
+    (void)xQueueSend(s_work_queue, &item, 0);
+}
 
 static void btn_step_focus(int direction)
 {
@@ -123,7 +170,7 @@ static void btn_apply_focus_action(void)
                 break;
             }
         }
-        ac_manager_set_protocol(list[next_idx]->name);
+        handle_set_protocol(list[next_idx]->name);
         return;
     }
 
@@ -170,20 +217,19 @@ static void btn_apply_focus_action(void)
             return;
     }
 
-    ac_manager_submit_command(&cmd);
+    handle_ac_command(&cmd);
 }
 
 /*
- * 50 ms periodic timer callback driving the single-button menu FSM on GPIO0:
+ * On-demand 50 ms gesture FSM tick executed in ac_ctrl_task while active:
  *   - If LCD is sleeping, first press only wakes the screen.
  *   - Single-click: highlight next dashboard option
  *   - Double-click: highlight previous dashboard option
  *   - Long-press (>= 600 ms): adjust/apply current option immediately (repeats on TEMP)
- *   - 5 s inactivity: clear highlight and return to normal dashboard view
+ *   - 5 s inactivity: clear highlight, stop 50 ms timer, and re-arm GPIO0 interrupt
  */
-static void boot_btn_poll_cb(void *arg)
+static void btn_fsm_tick(void)
 {
-    (void)arg;
     bool level_low = (gpio_get_level(BOARD_BOOT_BTN_GPIO) == 0);
 
     if (level_low) {
@@ -255,6 +301,33 @@ static void boot_btn_poll_cb(void *arg)
             state_manager_set_focus(AC_FOCUS_NONE);
         }
     }
+
+    /* Return to 0 Hz idle polling once button is released and menu highlight is gone. */
+    if (!s_btn_pressed && !s_btn_wait_double && s_btn_focus == AC_FOCUS_NONE) {
+        if (s_btn_timer_active) {
+            (void)esp_timer_stop(s_btn_timer);
+            s_btn_timer_active = false;
+        }
+        gpio_intr_enable(BOARD_BOOT_BTN_GPIO);
+    }
+}
+
+static void handle_btn_wake(void)
+{
+    device_hw_update_usb_pm_lock();
+
+    if (!s_btn_timer_active && s_btn_timer != NULL) {
+        if (esp_timer_start_periodic(s_btn_timer, (uint64_t)BTN_POLL_PERIOD_MS * 1000ULL) == ESP_OK) {
+            s_btn_timer_active = true;
+        }
+    }
+
+    /* Handle an ultra-short tap that released before ac_ctrl_task ran. */
+    if (gpio_get_level(BOARD_BOOT_BTN_GPIO) != 0 && !s_btn_pressed && ui_manager_is_sleeping()) {
+        ui_manager_notify_activity();
+    }
+
+    btn_fsm_tick();
 }
 
 static void handle_ac_command(const ac_command_t *cmd)
@@ -403,9 +476,21 @@ static void ac_ctrl_task(void *arg)
                 case WORK_TYPE_SEND_RAW_SLOT:
                     handle_send_raw_slot(item.data.raw_slot);
                     break;
+                case WORK_TYPE_BTN_WAKE:
+                    handle_btn_wake();
+                    break;
+                case WORK_TYPE_BTN_TICK:
+                    if (s_btn_timer_active) {
+                        btn_fsm_tick();
+                    }
+                    break;
                 default:
                     break;
             }
+        }
+        if (s_btn_wake_missed) {
+            s_btn_wake_missed = false;
+            handle_btn_wake();
         }
         esp_task_wdt_reset();
     }
@@ -428,6 +513,20 @@ esp_err_t ac_manager_init(const char *initial_protocol)
         return ESP_ERR_NO_MEM;
     }
 
+    esp_timer_create_args_t btn_timer_args = {
+        .callback = boot_btn_timer_cb,
+        .name = "boot_btn_fsm",
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&btn_timer_args, &s_btn_timer),
+                        TAG, "BOOT button timer create failed");
+
+    BaseType_t ok = xTaskCreate(ac_ctrl_task, "ac_ctrl_task",
+                                AC_CTRL_TASK_STACK, NULL,
+                                AC_CTRL_TASK_PRIO, &s_ctrl_task);
+    if (ok != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+
     gpio_config_t btn_cfg = {
         .pin_bit_mask = (1ULL << BOARD_BOOT_BTN_GPIO),
         .mode = GPIO_MODE_INPUT,
@@ -437,23 +536,26 @@ esp_err_t ac_manager_init(const char *initial_protocol)
     };
     ESP_RETURN_ON_ERROR(gpio_config(&btn_cfg), TAG, "BOOT button GPIO config failed");
 
-    esp_timer_create_args_t btn_timer_args = {
-        .callback = boot_btn_poll_cb,
-        .name = "boot_btn_poll",
-    };
-    ESP_RETURN_ON_ERROR(esp_timer_create(&btn_timer_args, &s_btn_timer),
-                        TAG, "BOOT button timer create failed");
-    ESP_RETURN_ON_ERROR(esp_timer_start_periodic(s_btn_timer, (uint64_t)BTN_POLL_PERIOD_MS * 1000ULL),
-                        TAG, "BOOT button timer start failed");
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "gpio_install_isr_service failed: %s", esp_err_to_name(isr_err));
+        return isr_err;
+    }
+    ESP_RETURN_ON_ERROR(gpio_isr_handler_add(BOARD_BOOT_BTN_GPIO, boot_btn_isr_handler, NULL),
+                        TAG, "BOOT button ISR add failed");
+    ESP_RETURN_ON_ERROR(gpio_set_intr_type(BOARD_BOOT_BTN_GPIO, GPIO_INTR_LOW_LEVEL),
+                        TAG, "BOOT button intr type failed");
 
-    BaseType_t ok = xTaskCreate(ac_ctrl_task, "ac_ctrl_task",
-                                AC_CTRL_TASK_STACK, NULL,
-                                AC_CTRL_TASK_PRIO, &s_ctrl_task);
-    if (ok != pdPASS) {
-        return ESP_ERR_NO_MEM;
+    esp_err_t wake_err = gpio_wakeup_enable(BOARD_BOOT_BTN_GPIO, GPIO_INTR_LOW_LEVEL);
+    if (wake_err == ESP_OK) {
+        wake_err = esp_sleep_enable_gpio_wakeup();
+    }
+    if (wake_err != ESP_OK) {
+        ESP_LOGW(TAG, "BOOT button Light-sleep wakeup unavailable: %s", esp_err_to_name(wake_err));
     }
 
-    ESP_LOGI(TAG, "AC manager initialized (protocol=%s)", s_adapter->name);
+    ESP_LOGI(TAG, "AC manager initialized (protocol=%s, GPIO%d interrupt wakeup)",
+             s_adapter->name, (int)BOARD_BOOT_BTN_GPIO);
     return ESP_OK;
 }
 
